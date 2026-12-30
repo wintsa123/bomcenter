@@ -4,7 +4,7 @@
 
 - 后端：Rust（axum + SQLx + SQLite），单二进制，内嵌迁移脚本
 - 前端：React + TypeScript + Ant Design + Vite，构建产物由后端直接托管
-- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`），数据落在单个命名卷里
+- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`，或直接拉取 Docker Hub 镜像 `wintsa/bomcenter:0.1.0`），数据落在单个命名卷里
 
 ---
 
@@ -23,9 +23,33 @@
 
 ---
 
-## 快速开始（Docker Compose）
+## 快速开始
 
 **前提**：Docker Engine 与 Docker Compose v2（`docker compose version` 可用）。
+
+### 方式一：从 Docker Hub 直接拉取（推荐，无需本地构建）
+
+镜像已公开发布到 Docker Hub：[wintsa/bomcenter](https://hub.docker.com/r/wintsa/bomcenter)
+
+- `wintsa/bomcenter:0.1.0`：固定版本（与本文档、离线包一致）
+- `wintsa/bomcenter:latest`：最新版本（当前等同 `0.1.0`）
+
+在仓库根目录执行：
+
+```bash
+docker compose -f docker/docker-compose.hub.yml up -d
+```
+
+Compose 会自动拉取镜像并启动，端口、数据卷与本地构建方式相同（`http://<NAS IP>:18086/`）。
+也可以只拉取镜像后手动运行：
+
+```bash
+docker pull wintsa/bomcenter:0.1.0
+docker run -d --name bomcenter -p 18086:8080 -v bomcenter-data:/data \
+  --restart unless-stopped wintsa/bomcenter:0.1.0
+```
+
+### 方式二：本地构建
 
 在仓库根目录执行：
 
