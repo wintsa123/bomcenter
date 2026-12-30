@@ -1,8 +1,8 @@
 # BOM 配件库 —— 纯部署用 Compose 配置（离线场景）
 #
-# 本文件不包含 build 段，要求镜像 bomcenter:0.2.0 已存在于本机（docker load -i 导入）。
+# 本文件不包含 build 段，要求镜像 bomcenter:0.2.1 已存在于本机（docker load -i 导入）。
 # 典型流程：
-#   docker load -i bomcenter-0.2.0-image.tar.gz
+#   docker load -i bomcenter-0.2.1-image.tar.gz
 #   docker compose -f docker-compose.yml up -d
 # scripts/build-docker.sh 会把本文件复制为 dist/docker-compose.yml（并把 image 固定为
 # bomcenter:<VERSION>，VERSION 取自仓库根目录的 VERSION 文件）。
@@ -14,8 +14,8 @@ name: bomcenter
 
 services:
   bomcenter:
-    # 可用环境变量覆盖镜像名，例如 BOMCENTER_IMAGE=registry.example.com/bomcenter:0.2.0
-    image: ${BOMCENTER_IMAGE:-bomcenter:0.2.0}
+    # 可用环境变量覆盖镜像名，例如 BOMCENTER_IMAGE=registry.example.com/bomcenter:0.2.1
+    image: ${BOMCENTER_IMAGE:-bomcenter:0.2.1}
     container_name: bomcenter
     ports:
       # 宿主机端口:容器端口；改端口只改左侧，例如 "8088:8080"

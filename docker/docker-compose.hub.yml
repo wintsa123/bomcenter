@@ -4,7 +4,7 @@
 #   docker compose -f docker/docker-compose.hub.yml up -d
 #
 # 镜像已公开发布到 Docker Hub：https://hub.docker.com/r/wintsa/bomcenter
-# 固定版本：wintsa/bomcenter:0.2.0；最新版本：wintsa/bomcenter:latest
+# 固定版本：wintsa/bomcenter:0.2.1；最新版本：wintsa/bomcenter:latest
 #
 # 与 docker/docker-compose.yml 使用相同的项目名、容器名、端口与数据卷，
 # 二者不要同时启动（container_name 冲突）。本文件不含 build 段。
@@ -13,7 +13,7 @@ name: bomcenter
 
 services:
   bomcenter:
-    image: wintsa/bomcenter:0.2.0
+    image: wintsa/bomcenter:0.2.1
     pull_policy: always
     container_name: bomcenter
     ports:

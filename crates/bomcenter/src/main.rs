@@ -8,6 +8,13 @@ use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() {
+    // 容器 HEALTHCHECK 入口：`/app/bomcenter --healthcheck`。
+    // 运行镜像是 distroless（没有 curl / sh），由二进制自己探测 /api/health，
+    // 健康退出 0、不健康退出 1；必须在初始化日志与数据库之前处理。
+    if std::env::args().skip(1).any(|arg| arg == "--healthcheck") {
+        std::process::exit(bomcenter::healthcheck::run());
+    }
+
     let cfg = Config::from_env();
     let filter = std::env::var("BOM_LOG").unwrap_or_else(|_| "info,bomcenter=info,tower_http=info".to_string());
     tracing_subscriber::fmt()

@@ -4,7 +4,7 @@
 
 - 后端：Rust（axum + SQLx + SQLite），单二进制，内嵌迁移脚本
 - 前端：React + TypeScript + Ant Design + Vite，构建产物由后端直接托管
-- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`，或直接拉取 Docker Hub 镜像 `wintsa/bomcenter:0.2.0`），数据落在单个命名卷里
+- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`，或直接拉取 Docker Hub 镜像 `wintsa/bomcenter:0.2.1`），数据落在单个命名卷里
 
 ---
 
@@ -35,8 +35,8 @@
 
 镜像已公开发布到 Docker Hub：[wintsa/bomcenter](https://hub.docker.com/r/wintsa/bomcenter)
 
-- `wintsa/bomcenter:0.2.0`：固定版本（与本文档、离线包一致）
-- `wintsa/bomcenter:latest`：最新版本（当前等同 `0.2.0`）
+- `wintsa/bomcenter:0.2.1`：固定版本（与本文档、离线包一致）
+- `wintsa/bomcenter:latest`：最新版本（当前等同 `0.2.1`）
 
 在仓库根目录执行：
 
@@ -48,9 +48,9 @@ Compose 会自动拉取镜像并启动，端口、数据卷与本地构建方式
 也可以只拉取镜像后手动运行：
 
 ```bash
-docker pull wintsa/bomcenter:0.2.0
+docker pull wintsa/bomcenter:0.2.1
 docker run -d --name bomcenter -p 18086:8080 -v bomcenter-data:/data \
-  --restart unless-stopped wintsa/bomcenter:0.2.0
+  --restart unless-stopped wintsa/bomcenter:0.2.1
 ```
 
 ### 方式二：本地构建
@@ -61,9 +61,9 @@ docker run -d --name bomcenter -p 18086:8080 -v bomcenter-data:/data \
 docker compose -f docker/docker-compose.yml up -d --build
 ```
 
-- 第一次构建会拉取 `node:22-bookworm-slim`、`rust:bookworm`、`debian:bookworm-slim` 并下载 npm 依赖与 Rust crates，需要几分钟；之后改代码重建会复用缓存层。
+- 第一次构建会拉取 `node:22-bookworm-slim`、`rust:bookworm`、`gcr.io/distroless/cc-debian12` 并下载 npm 依赖与 Rust crates，需要几分钟；之后改代码重建会复用缓存层。运行镜像是 distroless（约 24MB，无 shell），**只拷贝编译产物**：`/app/bomcenter`（strip + LTO 的 release 二进制）与 `/app/www`（vite 构建产物，无 sourcemap），源码、依赖缓存、构建工具链都留在构建阶段，不会进入镜像。
 - 构建完成后浏览器访问：`http://<NAS IP>:18086/`（本机访问 `http://127.0.0.1:18086/`）。
-- 容器名为 `bomcenter`，镜像为 `bomcenter:0.2.0`，数据卷为 `bomcenter_bomcenter-data`（挂载到容器内 `/data`）。
+- 容器名为 `bomcenter`，镜像为 `bomcenter:0.2.1`，数据卷为 `bomcenter_bomcenter-data`（挂载到容器内 `/data`）。
 
 常用命令：
 
@@ -101,18 +101,20 @@ ports:
 
 - 升级镜像、重建容器不会丢数据（卷独立于容器）。
 - 只有执行 `docker compose ... down -v` 或手工 `docker volume rm` 才会删除数据。
-- 如果拒绝使用命名卷而改用绑定挂载（`./data:/data`），请先 `chown -R 10001:10001 ./data`——容器以 UID/GID 10001 的非 root 用户 `bomcenter` 运行。
+- 如果拒绝使用命名卷而改用绑定挂载（`./data:/data`），请先 `chown -R 10001:10001 ./data`——容器以 UID/GID 10001 的非 root 用户运行。
 
-**备份**（推荐先停容器，保证 SQLite 的 db / wal / shm 一致；镜像内自带 `tar`）：
+**备份**（推荐先停容器，保证 SQLite 的 db / wal / shm 一致）。
+
+运行镜像是 distroless，**没有 shell 和 `tar`**，所以备份/恢复用一次性容器（`busybox`，也可以用 `alpine`）挂载同一个数据卷来操作：
 
 ```bash
 # 记下实际卷名（默认 bomcenter_bomcenter-data）
 docker compose -f docker/docker-compose.yml config | grep -A2 'bomcenter-data'
 
 docker compose -f docker/docker-compose.yml stop bomcenter
-docker run --rm --entrypoint tar \
-  -v bomcenter_bomcenter-data:/data \
-  bomcenter:0.2.0 czf - -C /data . > bomcenter-backup-$(date +%F).tgz
+docker run --rm \
+  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
+  busybox tar czf /backup/bomcenter-backup-$(date +%F).tgz -C /data .
 docker compose -f docker/docker-compose.yml start bomcenter
 ```
 
@@ -120,16 +122,15 @@ docker compose -f docker/docker-compose.yml start bomcenter
 
 ```bash
 docker compose -f docker/docker-compose.yml stop bomcenter
-docker run --rm -i --entrypoint sh \
-  -v bomcenter_bomcenter-data:/data \
-  bomcenter:0.2.0 -c 'rm -rf /data/* && tar xzf - -C /data --no-same-owner' \
-  < bomcenter-backup-YYYY-MM-DD.tgz
+docker run --rm \
+  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
+  busybox sh -c 'rm -rf /data/* && tar xzf /backup/bomcenter-backup-YYYY-MM-DD.tgz -C /data --no-same-owner'
 docker compose -f docker/docker-compose.yml start bomcenter
 ```
 
 > 如果确实不想停容器，至少要在同一时刻把 `bomcenter.db`、`bomcenter.db-wal`、`bomcenter.db-shm` 三个文件一起拷走。只拷 `.db` 而漏掉 `-wal` 可能丢失最近的写入；本项目未提供在线 checkpoint 接口，因此仍建议停容器备份。
 >
-> 另一种方式不需要额外挂载卷：`docker compose -f docker/docker-compose.yml exec -T bomcenter tar czf - -C /data . > bomcenter-backup.tgz`（同样建议先 `stop` 再 `start`，`exec` 对已停止的容器不可用，所以此方式适合接受 WAL 一致性风险时快速备份）。
+> 不想额外拉 `busybox` 镜像时，也可以直接对卷的宿主机挂载点打包（需要 root 权限）：`MP=$(docker volume inspect -f '{{.Mountpoint}}' bomcenter_bomcenter-data)`，然后 `tar czf bomcenter-backup.tgz -C "$MP" .`；恢复时反向解压到该目录并 `chown -R 10001:10001 "$MP"`。
 
 ### 离线部署（目标机无外网 / 不能现场构建）
 
@@ -139,7 +140,7 @@ docker compose -f docker/docker-compose.yml start bomcenter
 scripts/build-docker.sh
 ```
 
-脚本读取仓库根目录的 `VERSION`（当前 `0.2.0`），依次：
+脚本读取仓库根目录的 `VERSION`（当前 `0.2.1`），依次：
 
 1. `docker build -f docker/Dockerfile -t bomcenter:<VERSION> .`
 2. 把 `docker/docker-compose.deploy.yml` 复制成 `dist/docker-compose.yml`，并把 `image:` 固定为 `bomcenter:<VERSION>`
@@ -153,15 +154,15 @@ scripts/build-docker.sh
 
 | 文件 | 说明 |
 | --- | --- |
-| `bomcenter-0.2.0-image.tar.gz` | 离线镜像 |
+| `bomcenter-0.2.1-image.tar.gz` | 离线镜像 |
 | `docker-compose.yml` | 纯部署用 Compose（无 `build`，端口 18086、卷、环境变量与开发版一致） |
 | `README-Docker.md` | 离线部署速查 |
-| `bomcenter-0.2.0-image.tar.gz.sha256` | 校验和 |
+| `bomcenter-0.2.1-image.tar.gz.sha256` | 校验和 |
 
 把 `dist/` 拷到目标机后：
 
 ```bash
-docker load -i bomcenter-0.2.0-image.tar.gz
+docker load -i bomcenter-0.2.1-image.tar.gz
 docker compose -f docker-compose.yml up -d
 ```
 
@@ -170,7 +171,7 @@ docker compose -f docker-compose.yml up -d
 目标机要在线部署纯镜像（不从源码构建）也可以直接使用仓库里的 `docker/docker-compose.deploy.yml`：
 
 ```bash
-docker load -i bomcenter-0.2.0-image.tar.gz
+docker load -i bomcenter-0.2.1-image.tar.gz
 docker compose -f docker/docker-compose.deploy.yml up -d
 ```
 
@@ -185,17 +186,19 @@ docker compose -f docker/docker-compose.deploy.yml up -d
 | `BOM_MAX_UPLOAD_MB` | `32` | 单次上传文件大小上限（MB），非正数或非法值回退默认值 |
 | `BOM_STAGING_TTL_SECS` | `86400` | 导入暂存文件保留秒数（24 小时），非法值回退默认值 |
 | `BOM_BASE_PATH` | 空 | 部署在子路径时的网关前缀（如 `/app/bomcenter`），Docker 默认留空 |
-| `BOM_VERSION` | 编译时的 crate 版本（`0.2.0`） | `/api/health` 返回的 `version` 字段 |
+| `BOM_VERSION` | 编译时的 crate 版本（`0.2.1`） | `/api/health` 返回的 `version` 字段 |
 | `BOM_SOCKET` | 未设置 | 设置后改为只监听 Unix Socket（供网关转发）；Docker 不使用 |
-| `TZ` | `Asia/Shanghai`（Compose 中设置） | 仅影响日志时间等本地时间显示，镜像内已装 `tzdata` |
+| `BOM_HEALTHCHECK_ADDR` | 未设置 | 仅 `--healthcheck` 使用：覆盖探测地址（`host:port`）；默认取 `BOM_BIND` 的端口并走 `127.0.0.1` |
+| `TZ` | `Asia/Shanghai`（Compose 中设置） | 仅影响日志时间等本地时间显示；distroless 镜像自带 `zoneinfo`（`/usr/share/zoneinfo`） |
 
 Compose 文件里已写入 `BOM_BIND=0.0.0.0:8080`、`BOM_DATA_DIR=/data`、`BOM_WEB_DIR=/app/www`、`BOM_LOG=info`、`TZ=Asia/Shanghai`；需要调整时改 `docker/docker-compose.yml` 的 `environment`。
 
 ### 健康检查
 
-- `GET /api/health` 返回 `{"status":"ok","version":"0.2.0","time":"<RFC3339>"}`。
-- 镜像内置 `HEALTHCHECK`：每 30 秒 `curl -fsS http://127.0.0.1:8080/api/health`，超时 5 秒，启动宽限 10 秒，连续 3 次失败标记 unhealthy。
+- `GET /api/health` 返回 `{"status":"ok","version":"0.2.1","time":"<RFC3339>"}`。
+- 镜像内置 `HEALTHCHECK`：每 30 秒执行 `/app/bomcenter --healthcheck`（向 `BOM_BIND` 的端口发 `GET /api/health`，2xx 退出 0），超时 5 秒，启动宽限 10 秒，连续 3 次失败标记 unhealthy。运行镜像里没有 `curl` / `sh`，探活由二进制自己完成。
 - `docker compose -f docker/docker-compose.yml ps` 的 STATUS 列会显示 `healthy`；注意健康检查访问的是容器内 8080，改映射端口不影响它。
+- 手工探活也可以在宿主机做：`curl -fsS http://127.0.0.1:18086/api/health`。
 
 ### 日志
 
@@ -224,7 +227,7 @@ docker compose -f docker/docker-compose.yml down
 docker compose -f docker/docker-compose.yml down -v
 
 # 删除镜像
-docker image rm bomcenter:0.2.0
+docker image rm bomcenter:0.2.1
 ```
 
 ### Dockerfile 构建参数
@@ -235,9 +238,25 @@ docker image rm bomcenter:0.2.0
 | --- | --- | --- |
 | `NODE_IMAGE` | `node:22-bookworm-slim` | 前端构建镜像 |
 | `RUST_IMAGE` | `rust:bookworm` | 后端构建镜像（需支持 Cargo.lock 与 edition 2021） |
-| `DEBIAN_IMAGE` | `debian:bookworm-slim` | 运行时基础镜像 |
+| `RUNTIME_IMAGE` | `gcr.io/distroless/cc-debian12` | 运行时基础镜像（约 24MB，含 glibc / libgcc_s / CA 证书 / 时区库，无 shell）。拉不动 `gcr.io` 时改用镜像站：`m.daocloud.io/gcr.io/distroless/cc-debian12` |
 | `NPM_REGISTRY` | `https://registry.npmmirror.com` | npm registry；同时开启 `replace-registry-host=always` 让 lockfile 中 `resolved` 的域名也跟随切换 |
 | `CARGO_REGISTRY` | 空（官方 crates.io） | 非空时写入 `/usr/local/cargo/config.toml`，例如 `sparse+https://rsproxy.cn/index/` |
+
+### 镜像内容与体积
+
+最终镜像基于 `gcr.io/distroless/cc-debian12`，**只有打包后的文件，没有任何源码**（`web/src`、`crates/`、`Cargo.*`、`*.map` 都在构建阶段）：
+
+```
+/app/bomcenter          编译好的 release 二进制（strip + LTO）
+/app/www/index.html     前端入口
+/app/www/assets/*.js|css  vite 构建产物（无 sourcemap）
+/data                    空数据目录（属主 UID/GID 10001，命名卷首次挂载时继承）
+```
+
+- 体积：0.2.0（`debian:bookworm-slim` + apt 装 curl/ca-certificates/tzdata，且 `chown -R` 复制出一整层）**109 MB**；0.2.1 改为 distroless、`COPY --chown` 去掉 chown 层、`zip` 只启用 deflate（不再链接 `liblzma.so.5`）后 **33.5 MB**（其中 distroless 基础 23.7 MB、二进制 8.4 MB、前端 1.5 MB）。
+- 容器内**没有 shell / curl / 包管理器**：`docker exec -it bomcenter sh` 不可用，排错请看 `docker logs`，健康检查用二进制自带的 `--healthcheck`（见[健康检查](#健康检查)）。
+- 容器以 **UID/GID 10001** 运行（distroless 的 `/etc/passwd` 里没有该用户，直接用数字 UID）；已有数据卷里的文件属主就是 10001，所以从 0.2.0 升级不需要改卷权限。
+- 若需要自行验证镜像里没有源码：`docker export $(docker create bomcenter:0.2.1) | tar -t | grep -E '\.(rs|ts|tsx|map|toml|lock)$'`（应无输出）。
 
 ---
 
@@ -329,7 +348,7 @@ HTTP API 每个端点的请求/响应/错误码与示例见 [docs/API.md](docs/A
 - **MCP 令牌等同站点写权限**（可保存草稿工程），请勿泄露；怀疑泄露时在「设置 → MCP 接入」轮换令牌，不用时关闭 MCP 开关。
 - **公网暴露前**必须放在带认证的反向代理（如 Nginx Basic Auth / Authelia / 企业 SSO 网关）之后，并启用 HTTPS；建议保持容器端口只映射到内网地址或本机（如 `127.0.0.1:18086:8080`）再由反代转发。
 - 上传大小默认限制 32 MB（`BOM_MAX_UPLOAD_MB`），单次只能上传一个文件；zip 解析有防 zip-bomb 的大小/条目限制（见 [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md#限制与安全)）。文件类型按扩展名与内容（zip 魔数、文本探测）校验，暂存文件按 `BOM_STAGING_TTL_SECS` 过期清理。
-- 服务以非 root 用户 `bomcenter`（UID/GID 10001）运行在容器内；请勿随意加 `privileged` 或挂载宿主 `/`。
+- 服务以非 root 用户（UID/GID 10001，数字 UID）运行在容器内；请勿随意加 `privileged` 或挂载宿主 `/`。
 - 接口不返回数据库内部错误细节（统一 `INTERNAL_ERROR` + "服务器内部错误，请查看服务日志"），排错请看容器日志。
 - 导入文件解析完全在本机进行，不访问外网。
 
@@ -339,7 +358,7 @@ HTTP API 每个端点的请求/响应/错误码与示例见 [docs/API.md](docs/A
 
 ```
 bomcenter/
-├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.2.0）
+├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.2.1）
 ├── crates/bomcenter/
 │   ├── Cargo.toml
 │   ├── migrations/0001_init.sql        # 基础表结构（启动时自动迁移）
@@ -348,10 +367,10 @@ bomcenter/
 │   └── tests/                          # 集成测试
 ├── web/                                # React 前端（Vite，构建到 web/dist）
 ├── docker/
-│   ├── Dockerfile                      # 多阶段构建：web -> server -> runtime
+│   ├── Dockerfile                      # 多阶段构建：web -> server -> runtime（distroless，只拷贝编译产物）
 │   ├── docker-compose.yml              # 开发/自建镜像（build + 端口 + 卷）
 │   ├── docker-compose.deploy.yml       # 纯部署（无 build，供离线 docker load 后使用）
-│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.2.0）
+│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.2.1）
 ├── scripts/
 │   ├── build-web.sh                    # npm ci + npm run build
 │   ├── build-server.sh                 # cargo build --release --locked -p bomcenter

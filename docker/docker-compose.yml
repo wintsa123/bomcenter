@@ -11,7 +11,7 @@
 # - 想改用已构建好的镜像（例如 dist 下离线导入的镜像），可注释掉 build 段，或直接使用
 #   docker/docker-compose.deploy.yml（scripts/build-docker.sh 会把它复制为 dist/docker-compose.yml）。
 # - 数据卷名为 bomcenter_bomcenter-data（项目名 bomcenter + 卷名 bomcenter-data），
-#   首次启动时由镜像内 /data 目录继承属主（UID/GID 10001）。
+#   首次启动时由镜像内 /data 目录继承属主（UID/GID 10001，distroless 里用数字 UID）。
 
 name: bomcenter
 
@@ -24,7 +24,8 @@ services:
       # args:
       #   NPM_REGISTRY: https://registry.npmmirror.com
       #   CARGO_REGISTRY: sparse+https://rsproxy.cn/index/
-    image: bomcenter:0.2.0
+      #   RUNTIME_IMAGE: m.daocloud.io/gcr.io/distroless/cc-debian12   # 拉不动 gcr.io 时的镜像站
+    image: bomcenter:0.2.1
     container_name: bomcenter
     ports:
       # 宿主机端口:容器端口（容器内固定监听 8080，见 Dockerfile 的 BOM_BIND）
@@ -39,7 +40,7 @@ services:
       # 可选：上传大小上限（MB，默认 32）与导入暂存保留时间（秒，默认 86400）
       BOM_MAX_UPLOAD_MB: "32"
       BOM_STAGING_TTL_SECS: "86400"
-      # 可选：时区（镜像内置 tzdata）
+      # 可选：时区（distroless 镜像自带 zoneinfo）
       TZ: Asia/Shanghai
     restart: unless-stopped
     stop_grace_period: 15s

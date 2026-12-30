@@ -98,20 +98,21 @@ cat > "$DIST/README-Docker.md" <<'EOF'
 
 数据卷名以 `docker compose -f docker-compose.yml config` 输出的 `volumes` 为准（默认 `bomcenter_bomcenter-data`）。
 
+运行镜像是 distroless（没有 shell 与 `tar`），备份/恢复用一次性的 `busybox` 容器挂载同一个数据卷：
+
 ```bash
 # 备份（先停容器，保证 SQLite WAL 文件一致）
 docker compose -f docker-compose.yml stop bomcenter
-docker run --rm --entrypoint tar \
-  -v bomcenter_bomcenter-data:/data \
-  __IMAGE__ czf - -C /data . > bomcenter-backup-$(date +%F).tgz
+docker run --rm \
+  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
+  busybox tar czf /backup/bomcenter-backup-$(date +%F).tgz -C /data .
 docker compose -f docker-compose.yml start bomcenter
 
 # 恢复（先停容器，清空卷后解压）
 docker compose -f docker-compose.yml stop bomcenter
-docker run --rm -i --entrypoint sh \
-  -v bomcenter_bomcenter-data:/data \
-  __IMAGE__ -c 'rm -rf /data/* && tar xzf - -C /data --no-same-owner' \
-  < bomcenter-backup-YYYY-MM-DD.tgz
+docker run --rm \
+  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
+  busybox sh -c 'rm -rf /data/* && tar xzf /backup/bomcenter-backup-YYYY-MM-DD.tgz -C /data --no-same-owner'
 docker compose -f docker-compose.yml start bomcenter
 ```
 
@@ -119,6 +120,7 @@ docker compose -f docker-compose.yml start bomcenter
 
 - 应用没有内置账号体系，Docker 版默认不鉴权；请只在可信内网使用，公网暴露前请放在带鉴权的反向代理之后。
 - 上传限制默认 32 MB（`BOM_MAX_UPLOAD_MB`），导入暂存保留 24 小时（`BOM_STAGING_TTL_SECS`）。
+- 镜像只包含打包后的文件（`/app/bomcenter` 二进制、`/app/www` 前端构建产物、空 `/data`），**不含源码**；基于 distroless，容器内没有 shell / curl，健康检查由 `/app/bomcenter --healthcheck` 完成，排错请看 `docker compose logs`。
 - 更完整的说明见仓库根目录的 `README.md` 与 `docs/`。
 EOF
 

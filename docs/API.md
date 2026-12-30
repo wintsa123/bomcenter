@@ -38,7 +38,7 @@
 ### `GET /api/health`
 
 ```json
-{ "status": "ok", "version": "0.2.0", "time": "2026-12-30T04:31:33.700Z" }
+{ "status": "ok", "version": "0.2.1", "time": "2026-12-30T04:31:33.700Z" }
 ```
 
 ---
@@ -623,7 +623,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
   "site_name": "BOM 配件库",
   "mcp_enabled": false,
   "mcp_token": "",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "mcp_endpoint": "/mcp"
 }
 ```
@@ -647,7 +647,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
   "endpoint_path": "/mcp",
   "protocol_version": "2025-03-26",
   "server_name": "bomcenter",
-  "server_version": "0.2.0",
+  "server_version": "0.2.1",
   "tools": [
     { "name": "search_parts", "description": "...", "inputSchema": { "type": "object" }, "readOnly": true }
   ]

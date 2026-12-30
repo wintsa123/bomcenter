@@ -1,6 +1,6 @@
 # MCP 接口（给 AI 用的物料库 / 库存 / BOM 能力）
 
-bomcenter 0.2.0 内置一个 **MCP（Model Context Protocol）** 服务端，让外部 AI（Claude Desktop、Cursor、Codex、Workspace Assistant、自写 Agent……）直接查询物料库、库存余量、已有工程 BOM，并在设计新板子时：
+bomcenter（0.2.0 起）内置一个 **MCP（Model Context Protocol）** 服务端，让外部 AI（Claude Desktop、Cursor、Codex、Workspace Assistant、自写 Agent……）直接查询物料库、库存余量、已有工程 BOM，并在设计新板子时：
 
 - 先看家底（有哪些物料、各剩多少可用量）；
 - 用 `check_bom` 校验一份新 BOM 够不够，缺料时用 `find_alternatives` 找库存替代料；
@@ -17,7 +17,7 @@ bomcenter 0.2.0 内置一个 **MCP（Model Context Protocol）** 服务端，让
 | 端点 | `POST <站点地址>/mcp`（同时挂载 `POST <站点地址>/api/mcp`） |
 | 传输 | 无状态 Streamable HTTP，JSON-RPC 2.0，请求/响应均为 `application/json` |
 | 协议版本 | `2025-03-26`（`initialize` 响应中返回） |
-| 服务端标识 | `serverInfo.name = "bomcenter"`，`version = 0.2.0` |
+| 服务端标识 | `serverInfo.name = "bomcenter"`，`version = 0.2.1`（随版本变化） |
 | 默认状态 | **关闭**，且**不自动生成令牌**（需在「设置 → MCP 接入」里开启并生成） |
 
 在网页端「设置 → MCP 接入」可以：
@@ -94,7 +94,7 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "bomcenter", "version": "0.2.0" },
+    "serverInfo": { "name": "bomcenter", "version": "0.2.1" },
     "instructions": "..."
   }
 }

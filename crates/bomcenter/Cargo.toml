@@ -21,7 +21,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 csv = "1"
 calamine = "0.41"
-zip = "2"
+# 只启用 deflate（读 .epro2 只需 deflate/stored）：默认特性会引入 xz2/lzma-sys（动态链接系统
+# liblzma.so.5）、bzip2、zstd、aes，既增大二进制，也让精简运行镜像（distroless）缺库跑不起来。
+zip = { version = "2", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"
 chardetng = "0.1"
 regex = "1"

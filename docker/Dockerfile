@@ -1,13 +1,25 @@
-# BOM 配件库（bomcenter）多阶段构建
+# BOM 配件库（bomcenter）多阶段构建 —— 运行镜像只含编译产物，不含任何源码
 #
 # 在仓库根目录构建：
-#   docker build -f docker/Dockerfile -t bomcenter:0.2.0 .
+#   docker build -f docker/Dockerfile -t bomcenter:0.2.1 .
 # 或者使用脚本：scripts/build-docker.sh
+#
+# 三个阶段（前两个只用于编译，不会进入最终镜像）：
+#   web     —— node:22-bookworm-slim：npm ci + vite build，产出 web/dist
+#   server  —— rust:bookworm：cargo build --release，产出 target/release/bomcenter
+#   runtime —— gcr.io/distroless/cc-debian12（约 24MB：glibc、libgcc_s、CA 证书、时区库；
+#              没有 shell、包管理器、curl）。最终镜像里只有：
+#                /app/bomcenter   编译好的可执行文件（strip + LTO）
+#                /app/www/        前端构建产物（index.html + assets/*.js|css，无 sourcemap）
+#                /data            空数据目录（属主 10001，命名卷首次挂载时继承）
+#              源码、node_modules、cargo 缓存、构建工具链全部留在前两个阶段。
 #
 # 可选构建参数（国内网络可直接用默认值，默认已经指向镜像站）：
 #   --build-arg NODE_IMAGE=node:22-bookworm-slim
 #   --build-arg RUST_IMAGE=rust:bookworm
-#   --build-arg DEBIAN_IMAGE=debian:bookworm-slim
+#   --build-arg RUNTIME_IMAGE=gcr.io/distroless/cc-debian12
+#       国内拉不动 gcr.io 时改用镜像站：
+#       --build-arg RUNTIME_IMAGE=m.daocloud.io/gcr.io/distroless/cc-debian12
 #   --build-arg NPM_REGISTRY=https://registry.npmmirror.com
 #   --build-arg CARGO_REGISTRY=sparse+https://rsproxy.cn/index/   （留空 = 官方 crates.io）
 #
@@ -15,7 +27,7 @@
 
 ARG NODE_IMAGE=node:22-bookworm-slim
 ARG RUST_IMAGE=rust:bookworm
-ARG DEBIAN_IMAGE=debian:bookworm-slim
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG CARGO_REGISTRY=
 
@@ -69,37 +81,23 @@ COPY VERSION ./
 # 不依赖 BuildKit 专属语法；在普通 Docker 构建器下也可用。
 RUN cargo build --release --locked -p bomcenter
 
+# 运行镜像要用的空数据目录：在构建阶段创建并改属主，最终镜像里就不用再 chown
+# （在运行镜像里 `chown -R /data /app` 会触发 overlay 复制，白白多出一层，约 10MB）。
+RUN mkdir -p /out/data \
+ && chown 10001:10001 /out/data
+
 # ---------------------------------------------------------------------------
-# 阶段 3：运行镜像
+# 阶段 3：运行镜像（distroless，无 shell；只拷贝编译产物）
 # ---------------------------------------------------------------------------
-FROM ${DEBIAN_IMAGE} AS runtime
-
-ENV DEBIAN_FRONTEND=noninteractive
-
-# ca-certificates: TLS 根证书；curl: HEALTHCHECK 使用；libgcc-s1: Rust 二进制运行时依赖
-# （debian:bookworm-slim 通常已自带，这里显式声明）；tzdata: 支持 TZ 环境变量。
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      ca-certificates \
-      curl \
-      libgcc-s1 \
-      tzdata \
- && rm -rf /var/lib/apt/lists/*
-
-# 非 root 运行用户（固定 UID/GID 10001，便于卷权限与备份恢复）
-RUN groupadd --gid 10001 bomcenter \
- && useradd --uid 10001 --gid 10001 --home-dir /home/bomcenter --create-home \
-      --shell /usr/sbin/nologin bomcenter
+FROM ${RUNTIME_IMAGE} AS runtime
 
 WORKDIR /app
 
-COPY --from=server /src/target/release/bomcenter /app/bomcenter
-COPY --from=web /src/web/dist /app/www
-
-# /data 需要可写：命名卷首次挂载时会继承此目录的属主；绑定挂载请确保宿主机目录对 UID 10001 可写。
-RUN mkdir -p /data \
- && chown -R bomcenter:bomcenter /data /app \
- && chmod 0755 /app/bomcenter
+# 用数字 UID/GID 10001（与 0.2.0 及更早版本一致：已有数据卷里的文件属主是 10001，可直接升级）。
+# --chown 在 COPY 时直接设定属主，避免额外的 chown 层。
+COPY --from=server --chown=10001:10001 /src/target/release/bomcenter /app/bomcenter
+COPY --from=web --chown=10001:10001 /src/web/dist /app/www
+COPY --from=server --chown=10001:10001 /out/data /data
 
 # 默认监听所有网卡（容器内），通过 compose 映射到宿主机端口。
 # BOM_LOG 仅在未设置 RUST_LOG 时生效（见 crates/bomcenter/src/main.rs）。
@@ -113,9 +111,11 @@ ENV BOM_BIND=0.0.0.0:8080 \
 EXPOSE 8080
 VOLUME ["/data"]
 
-USER bomcenter
+USER 10001:10001
 
+# 运行镜像没有 curl / sh：健康检查由二进制自己的 --healthcheck 完成
+# （向 BOM_BIND 端口发 GET /api/health，2xx 退出 0）。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1
+  CMD ["/app/bomcenter", "--healthcheck"]
 
 ENTRYPOINT ["/app/bomcenter"]
