@@ -154,11 +154,12 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 
 | 字段 | 说明 |
 | --- | --- |
-| `generated_at` / `site` | 生成时间与站点名 |
+| `site` / `generated_at` | 站点名与生成时间 |
 | `stats` | `{parts, projects, bom_items, used_parts, unused_parts, total_stock, low_stock_parts, draft_projects}` |
 | `categories` | `[{id, name, part_count}]` |
-| `low_stock` | 可用量 ≤ 0 的物料前 12 个：`{part_id, value, package, stock_qty, reserved_qty, available_qty, used_by_projects, project_id?, name?}` |
-| `active_projects_with_shortage` | 有缺料的正式工程：`{project_id, name, shortage_count, stock_consumed}` |
+| `low_stock_parts` | 可用量 ≤ 0 的物料前 12 个：`{part_id, value, package, stock_qty, reserved_qty, available_qty, used_by_projects: ["工程名"]}` |
+| `active_projects_with_shortage` | 有缺料的正式工程：`[{project_id, name, shortage_count, stock_consumed}]` |
+| `draft_projects` | 草稿工程数 |
 | `stock_semantics` | 库存三数口径说明 |
 | `next_steps` | 推荐后续动作提示 |
 
@@ -179,7 +180,7 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 
 返回：`{ total, returned, page, page_size, items: [SlimPart], note }`。
 
-`SlimPart`：`{part_id, value, package, mpn, manufacturer, supplier, supplier_part, category_id, category_name, description, stock_qty, reserved_qty, available_qty, attributes: {key: value}, used_by: [{project_id, project_name, qty, status, consumed}]}`。
+`SlimPart`：`{part_id, value, package, mpn, manufacturer, supplier_part, category, stock_qty, reserved_qty, available_qty, attributes: {key: value}, used_by: [{project_id, project_name, qty, designators, status, consumed}]}`。
 
 ### 5.3 `get_part`
 
@@ -192,6 +193,7 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 | `mpn` | 厂商型号 |
 
 三者至少给一个。返回：`{ found: bool, part?: FullPart }`（未找到时 `found=false`，`part` 省略）。`FullPart` 含 `slim_part` 全部字段 + `datasheet_url`、`attributes_detail`、`used_by`。
+`FullPart` 字段：`{part_id, value, package, mpn, manufacturer, supplier, supplier_part, category, category_id, description, datasheet_url, stock_qty, reserved_qty, available_qty, attributes: {key: value}, attributes_detail: [...], used_by: [...], created_at, updated_at}`。
 
 ### 5.4 `find_alternatives`
 
@@ -203,7 +205,7 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 | `value` + `package` | 没有 part_id 时按规格+封装找 |
 | `limit` | 1..=20，默认 8 |
 
-返回：`{ found, target?, alternatives: [{part_id, value, package, mpn, manufacturer, supplier_part, stock_qty, reserved_qty, available_qty, reason}], message?, note }`。`reason` 如 `same_mpn`、`same_value_package`、`similar_value`。
+返回：`{ found, target?, alternatives: [{part_id, value, package, mpn, manufacturer, supplier_part, category, stock_qty, reserved_qty, available_qty, used_by_projects: ["工程名"], reason}], message?, note }`。`reason` 为中文说明，如「同 MPN」「同规格同封装」「同封装（参数不同，需核对规格）」。
 
 ### 5.5 `list_projects`
 
@@ -213,7 +215,7 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 | --- | --- |
 | `include_drafts` | bool，默认 `true`；`false` 时只列正式工程 |
 
-返回：`{ count, projects: [{id, name, description, status, stock_consumed, consumed_at, source_type, line_count, part_count, total_qty, asset_count, shortage_count, created_at, updated_at}], note }`。
+返回：`{ count, projects: [{project_id, name, description, status, stock_consumed, consumed_at, source_type, line_count, part_count, total_qty, category_count, asset_count, shortage_count, updated_at}], note }`。
 
 ### 5.6 `get_project_bom`
 
@@ -224,7 +226,7 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 | `project_id` | 工程 id |
 | `project_name` | 工程名称（不区分大小写） |
 
-返回：`{ project: {...}, items: [{item_id, part_id, value, package, mpn, manufacturer, supplier_part, category, designators, qty, note, assembly, confirm_status, stock_qty, reserved_qty, available_qty}], assets: [{id, kind, name, mime, width, height, byte_size}] }`。
+返回：`{ project: {project_id, name, description, status, stock_consumed, consumed_at, source_type, line_count, part_count, total_qty, category_count, asset_count, shortage_count, updated_at}, items: [{item_id, part_id, value, package, mpn, manufacturer, supplier_part, category, designators, qty, note, assembly, confirm_status, stock_qty, reserved_qty, available_qty}], assets: [{id, kind, name, doc_uuid, mime, width, height, byte_size}] }`。
 
 ### 5.7 `check_bom`（只读校验）
 
@@ -257,27 +259,31 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 {
   "summary": {
     "total_lines": 5, "enough_lines": 3, "shortage_lines": 1, "unmatched_lines": 1,
-    "total_qty": 12
+    "total_qty": 12, "shortage_qty": 7
   },
   "lines": [
     {
       "input": { "value": "10kΩ", "package": "0603", "qty": 2 },
       "status": "enough",              // enough | shortage | unmatched
-      "message": "...",
       "matched_by": "value_package",   // supplier_part | mpn | value_package | value
       "part": { /* SlimPart */ },
       "available_before": 97,
       "available_after": 95,
       "shortage_qty": 0,
-      "similar_in_stock": [ /* 未匹配或缺口时的相近库存料 */ ]
+      "alternatives": []               // 缺料时的库存替代料（同 find_alternatives 的元素）
+    },
+    {
+      "input": { "value": "不存在的料", "qty": 1 },
+      "status": "unmatched",
+      "message": "库存中没有匹配的物料",
+      "similar_in_stock": []
     }
   ],
-  "shortages": [ { "part_id": 5, "value": "10kΩ", "package": "0603", "required": 10, "available_qty": 3, "shortage": 7 } ],
   "notes": [ "..." ]
 }
 ```
 
-`check_bom` 在同一份 BOM 内**逐行扣减** `available_qty` 模拟占用（仅计算，不落库），所以同一物料出现在多行时会累计判断。
+`check_bom` 在同一份 BOM 内**逐行扣减** `available_qty` 模拟占用（仅计算，不落库），所以同一物料出现在多行时会累计判断。`enough`/`shortage` 行带 `matched_by`、`part`、`available_before`、`available_after`、`shortage_qty`、`alternatives`；`unmatched` 行带 `message`、`similar_in_stock`。`shortage_qty` 为各行缺口之和。
 
 ### 5.8 `save_draft_bom`（唯一写工具）
 
@@ -305,11 +311,14 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
   "lines_created": 18,
   "lines_merged": 2,
   "matched_lines": 20,
-  "unmatched_lines": [ { "value": "TPS5430", "package": "SOIC-8", "qty": 1, "reason": "no_match" } ],
+  "unmatched_lines": [
+    { "value": "TPS5430", "package": "SOIC-8", "mpn": null, "supplier_part": null, "designators": null, "qty": 1,
+      "message": "库存中没有匹配的物料；草稿未写入该行，请采购或在网页端新建物料后再补行" }
+  ],
   "shortages": [ { "part_id": 5, "value": "10kΩ", "package": "0603", "required": 10, "available_qty": 3, "shortage": 7 } ],
   "shortage_qty": 7,
   "message": "已保存为草稿工程（不占用库存、未扣减库存）。请在网页端「工程 BOM」确认后转为正式工程，正式工程会占用库存并在装配时扣减。",
-  "next_steps": [ "..." ]
+  "next_steps": [ "打开网页端「工程 BOM」查看草稿工程", "补齐未匹配的物料后点击「转为正式」", "装配时在工程详情点击「装配扣减库存」" ]
 }
 ```
 
@@ -319,7 +328,7 @@ MCP 的写操作只有 `save_draft_bom`：它**只匹配已有物料**，不创�
 
 参数：无（`{}`）。
 
-返回：`{ server, name, version, protocol_version, endpoint, auth, stock_semantics: { stock_qty, reserved_qty, available_qty, draft }, workflow, rules, prompt_example, tool_summary }`。
+返回：`{ server: {name, version, protocol_version, endpoint, auth}, stock_semantics: {stock_qty, reserved_qty, available_qty, draft}, workflow: [...], rules: [...], prompt_example, tool_summary: [...] }`。
 
 ---
 
