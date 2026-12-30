@@ -1,0 +1,173 @@
+//! Facets（筛选项与统计）的聚合查询。
+
+use crate::api_types::{
+    AttributeFacet, FacetValue, FacetsResponse, ProjectRef, Stats, ValueCount,
+};
+use crate::error::AppError;
+use sqlx::{FromRow, SqliteConnection};
+use std::collections::HashMap;
+
+#[derive(Debug, FromRow)]
+struct ValueCountRow {
+    value: String,
+    count: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct ProjectRefRow {
+    id: i64,
+    name: String,
+}
+
+#[derive(Debug, FromRow)]
+struct AttrValueRow {
+    attribute_id: i64,
+    value_text: String,
+    value_num: Option<f64>,
+    count: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct AttrMinMaxRow {
+    attribute_id: i64,
+    min_num: Option<f64>,
+    max_num: Option<f64>,
+}
+
+/// 每个 facet 列表最多返回的取值个数。
+const FACET_VALUE_LIMIT: usize = 200;
+
+/// 按“出现次数降序、取值升序”取前 200 个非空字段取值。
+async fn top_values(
+    conn: &mut SqliteConnection,
+    column: &str,
+) -> Result<Vec<ValueCount>, AppError> {
+    // column 只来自本模块内部常量调用，不拼接用户输入
+    let sql = format!(
+        "SELECT {column} AS value, COUNT(*) AS count FROM parts \
+         WHERE {column} <> '' GROUP BY {column} \
+         ORDER BY COUNT(*) DESC, {column} ASC LIMIT {FACET_VALUE_LIMIT}"
+    );
+    let rows: Vec<ValueCountRow> = sqlx::query_as(&sql).fetch_all(&mut *conn).await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| ValueCount {
+            value: r.value,
+            count: r.count,
+        })
+        .collect())
+}
+
+/// 组装 GET /api/facets 所需全部数据。
+pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse, AppError> {
+    // 1) 统计
+    let parts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parts")
+        .fetch_one(&mut *conn)
+        .await?;
+    let projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+        .fetch_one(&mut *conn)
+        .await?;
+    let bom_items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bom_items")
+        .fetch_one(&mut *conn)
+        .await?;
+    let used_parts: i64 =
+        sqlx::query_scalar("SELECT COUNT(DISTINCT part_id) FROM bom_items")
+            .fetch_one(&mut *conn)
+            .await?;
+    let stats = Stats {
+        parts,
+        projects,
+        bom_items,
+        used_parts,
+        unused_parts: parts - used_parts,
+    };
+
+    // 2) 分类（含物料数）
+    let categories = crate::repo::categories::list_categories(conn).await?;
+
+    // 3) 厂家 / 封装
+    let manufacturers = top_values(conn, "manufacturer").await?;
+    let packages = top_values(conn, "package").await?;
+
+    // 4) 工程引用
+    let project_rows: Vec<ProjectRefRow> =
+        sqlx::query_as("SELECT id, name FROM projects ORDER BY name COLLATE NOCASE ASC, id ASC")
+            .fetch_all(&mut *conn)
+            .await?;
+    let projects_ref = project_rows
+        .into_iter()
+        .map(|r| ProjectRef {
+            id: r.id,
+            name: r.name,
+        })
+        .collect();
+
+    // 5) 属性定义 + 取值分布 + 数值范围
+    let defs = crate::repo::attributes::load_defs(conn).await?;
+
+    let value_rows: Vec<AttrValueRow> = sqlx::query_as(
+        "SELECT attribute_id, value_text, value_num, COUNT(*) AS count \
+         FROM part_attributes GROUP BY attribute_id, value_text, value_num \
+         ORDER BY COUNT(*) DESC, value_text ASC",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut values_by_attr: HashMap<i64, Vec<FacetValue>> = HashMap::new();
+    for r in value_rows {
+        let entry = values_by_attr.entry(r.attribute_id).or_default();
+        if entry.len() < FACET_VALUE_LIMIT {
+            entry.push(FacetValue {
+                value: r.value_text,
+                value_num: r.value_num,
+                count: r.count,
+            });
+        }
+    }
+
+    let minmax_rows: Vec<AttrMinMaxRow> = sqlx::query_as(
+        "SELECT attribute_id, MIN(value_num) AS min_num, MAX(value_num) AS max_num \
+         FROM part_attributes WHERE value_num IS NOT NULL GROUP BY attribute_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let minmax_map: HashMap<i64, (Option<f64>, Option<f64>)> = minmax_rows
+        .into_iter()
+        .map(|r| (r.attribute_id, (r.min_num, r.max_num)))
+        .collect();
+
+    let mut attributes = Vec::with_capacity(defs.len());
+    for def in defs {
+        // 只对 filterable 的属性填 values；非 filterable 返回空数组
+        let values = if def.filterable {
+            values_by_attr.remove(&def.id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let (min, max) = if def.data_type == "number" {
+            minmax_map.get(&def.id).copied().unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+        attributes.push(AttributeFacet {
+            id: def.id,
+            key: def.key,
+            label: def.label,
+            unit: def.unit,
+            data_type: def.data_type,
+            filterable: def.filterable,
+            sort_order: def.sort_order,
+            values,
+            min,
+            max,
+        });
+    }
+
+    Ok(FacetsResponse {
+        stats,
+        categories,
+        manufacturers,
+        packages,
+        projects: projects_ref,
+        attributes,
+    })
+}

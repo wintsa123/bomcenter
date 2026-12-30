@@ -1,0 +1,293 @@
+/* 导入向导局部样式（不使用全局主题文件的修改权限）。 */
+
+.import-steps {
+  margin-bottom: 20px;
+}
+
+.import-preview-step {
+  min-width: 0;
+}
+
+.import-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  color: #334155;
+  font-size: 13px;
+}
+
+.import-refreshing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #2563eb;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.import-stat-grid {
+  margin-bottom: 14px;
+}
+
+.import-stat-grid .stat-value {
+  font-size: 20px;
+}
+
+.import-warnings {
+  margin-bottom: 14px;
+}
+
+.import-warning-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 140px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.import-warning-row-tag {
+  margin-right: 6px;
+}
+
+.import-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.import-hint {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.import-hint-inline {
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.import-upload-hint-list {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.7;
+}
+
+.import-uploading-hint {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 13px;
+}
+
+.import-upload-continue {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.import-table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+}
+
+.import-toolbar-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.import-toolbar-label {
+  color: #334155;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.import-mapping-panel {
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.import-mapping-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
+  margin-bottom: 12px;
+}
+
+.import-mapping-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.import-mapping-label {
+  flex: 0 0 88px;
+  color: #334155;
+  font-size: 13px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.import-mapping-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-attribute-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px dashed #e5e9f0;
+}
+
+.import-attribute-columns .import-mapping-label {
+  flex: none;
+  text-align: left;
+}
+
+.import-attribute-select {
+  width: 100%;
+}
+
+.import-preview-section {
+  margin-bottom: 14px;
+}
+
+.import-preview-table .ant-table-cell {
+  font-size: 12px;
+}
+
+.import-empty {
+  padding: 24px 0;
+}
+
+.import-project-settings {
+  margin-top: 4px;
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.import-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.import-mode-hint {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.import-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px 20px;
+}
+
+.import-form-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.import-form-item > label {
+  color: #334155;
+  font-size: 13px;
+}
+
+.import-required {
+  color: #dc2626;
+}
+
+.import-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid #e5e9f0;
+}
+
+.import-footer-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.import-footer-hint {
+  color: #b45309;
+  font-size: 12px;
+}
+
+.import-result {
+  padding: 8px 0 16px;
+}
+
+.import-done-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.import-done-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.import-done-label {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.import-done-value {
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .import-mapping-grid,
+  .import-form-grid,
+  .import-done-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .import-mapping-label {
+    flex-basis: 76px;
+  }
+}

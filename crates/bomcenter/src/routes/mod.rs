@@ -1,0 +1,42 @@
+//! API 路由装配。各业务模块提供 `router() -> Router<AppState>`。
+
+pub mod attributes;
+pub mod categories;
+pub mod export;
+pub mod facets;
+pub mod health;
+pub mod import;
+pub mod items;
+pub mod parts;
+pub mod projects;
+
+use crate::api_types::{ApiError, ApiErrorBody};
+use crate::state::AppState;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::{Json, Router};
+
+async fn api_not_found() -> impl IntoResponse {
+    let body = ApiErrorBody {
+        error: ApiError {
+            code: "NOT_FOUND".to_string(),
+            message: "接口不存在".to_string(),
+            details: None,
+        },
+    };
+    (StatusCode::NOT_FOUND, Json(body))
+}
+
+pub fn api_router() -> Router<AppState> {
+    Router::new()
+        .merge(health::router())
+        .merge(categories::router())
+        .merge(attributes::router())
+        .merge(parts::router())
+        .merge(projects::router())
+        .merge(items::router())
+        .merge(facets::router())
+        .merge(export::router())
+        .merge(import::router())
+        .fallback(api_not_found)
+}

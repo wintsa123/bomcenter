@@ -1,0 +1,210 @@
+//! 导入暂存（staging）：上传解析结果落盘为 JSON，token 关联后续预览/提交。
+//!
+//! 设计要点：
+//! - token 必须是标准小写 UUID v4（`[a-f0-9-]`），拒绝任何路径成分；
+//! - 每个 token 一个 `<token>.json` 文件，先写临时文件再 rename，避免半成品；
+//! - 读取时按 mtime 判断是否超过 `cfg.staging_ttl_secs`，过期即视为不存在；
+//! - 每次预览/上传时顺带清理 staging 目录中过期的旧文件。
+
+use crate::api_types::{ImportWarning, PreviewRow, PreviewStats};
+use crate::config::Config;
+use crate::error::AppError;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+pub const KIND_TABLE: &str = "table";
+pub const KIND_JLC: &str = "jlc_project";
+
+pub const MAX_ORIGINAL_NAME_LEN: usize = 255;
+pub const MAX_PROJECT_NAME_LEN: usize = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SheetData {
+    pub name: String,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TableData {
+    pub sheets: Vec<SheetData>,
+}
+
+/// 暂存到 `data_dir/staging/<token>.json` 的完整解析结果。
+///
+/// 表格类保存所有工作表的原始行（用于切换 sheet/header_row/映射后重新生成预览），
+/// 嘉立创工程类保存全部（未截断的）分组后 BOM 行与警告/统计。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagedData {
+    pub kind: String,
+    pub detected_format: String,
+    pub original_name: String,
+    pub suggested_project_name: String,
+    #[serde(default)]
+    pub table: Option<TableData>,
+    #[serde(default)]
+    pub jlc_items: Option<Vec<PreviewRow>>,
+    #[serde(default)]
+    pub jlc_warnings: Vec<ImportWarning>,
+    #[serde(default)]
+    pub jlc_stats: Option<PreviewStats>,
+}
+
+impl StagedData {
+    pub fn table(
+        detected_format: &str,
+        original_name: String,
+        suggested_project_name: String,
+        table: TableData,
+    ) -> Self {
+        Self {
+            kind: KIND_TABLE.to_string(),
+            detected_format: detected_format.to_string(),
+            original_name,
+            suggested_project_name,
+            table: Some(table),
+            jlc_items: None,
+            jlc_warnings: Vec::new(),
+            jlc_stats: None,
+        }
+    }
+
+    pub fn jlc(
+        detected_format: &str,
+        original_name: String,
+        suggested_project_name: String,
+        items: Vec<PreviewRow>,
+        warnings: Vec<ImportWarning>,
+        stats: PreviewStats,
+    ) -> Self {
+        Self {
+            kind: KIND_JLC.to_string(),
+            detected_format: detected_format.to_string(),
+            original_name,
+            suggested_project_name,
+            table: None,
+            jlc_items: Some(items),
+            jlc_warnings: warnings,
+            jlc_stats: Some(stats),
+        }
+    }
+}
+
+/// 生成新的暂存 token（UUID v4 小写带连字符）。
+pub fn new_token() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// 严格校验 token：标准 36 字符小写 UUID 形式，字符只允许 `[a-f0-9-]`。
+pub fn is_valid_token(token: &str) -> bool {
+    if token.len() != 36 {
+        return false;
+    }
+    if !token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')) {
+        return false;
+    }
+    match uuid::Uuid::parse_str(token) {
+        Ok(u) => u.hyphenated().to_string() == token,
+        Err(_) => false,
+    }
+}
+
+pub fn validate_token(token: &str) -> Result<(), AppError> {
+    if is_valid_token(token) {
+        Ok(())
+    } else {
+        Err(AppError::bad_request(
+            "INVALID_TOKEN",
+            "无效的暂存 token，请重新上传文件",
+        ))
+    }
+}
+
+pub fn staging_dir(cfg: &Config) -> PathBuf {
+    cfg.data_dir.join("staging")
+}
+
+pub fn staging_path(cfg: &Config, token: &str) -> PathBuf {
+    staging_dir(cfg).join(format!("{token}.json"))
+}
+
+pub fn token_expired() -> AppError {
+    AppError::bad_request(
+        "TOKEN_EXPIRED",
+        "暂存数据不存在或已过期，请重新上传文件",
+    )
+}
+
+fn is_expired(meta: &std::fs::Metadata, ttl_secs: i64) -> bool {
+    let ttl = Duration::from_secs(ttl_secs.max(0) as u64);
+    match meta.modified() {
+        Ok(modified) => SystemTime::now()
+            .duration_since(modified)
+            .map(|age| age > ttl)
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// 清理 staging 目录中 mtime 超过 TTL 的文件（忽略目录与错误）。
+pub fn cleanup_staging(cfg: &Config) {
+    let dir = staging_dir(cfg);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if is_expired(&meta, cfg.staging_ttl_secs) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// 写入暂存数据；目录不存在时自动创建。
+pub fn save_staged(cfg: &Config, token: &str, data: &StagedData) -> Result<(), AppError> {
+    validate_token(token)?;
+    let dir = staging_dir(cfg);
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal("create staging dir", e))?;
+    let json =
+        serde_json::to_vec(data).map_err(|e| AppError::internal("serialize staging data", e))?;
+    let tmp = dir.join(format!("{token}.json.tmp"));
+    let final_path = dir.join(format!("{token}.json"));
+    std::fs::write(&tmp, &json).map_err(|e| AppError::internal("write staging file", e))?;
+    std::fs::rename(&tmp, &final_path)
+        .map_err(|e| AppError::internal("rename staging file", e))?;
+    Ok(())
+}
+
+/// 读取暂存数据：token 非法 → INVALID_TOKEN；不存在/过期 → TOKEN_EXPIRED。
+pub fn load_staged(cfg: &Config, token: &str) -> Result<StagedData, AppError> {
+    validate_token(token)?;
+    let path = staging_path(cfg, token);
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(token_expired()),
+        Err(e) => return Err(AppError::internal("stat staging file", e)),
+    };
+    if is_expired(&meta, cfg.staging_ttl_secs) {
+        let _ = std::fs::remove_file(&path);
+        return Err(token_expired());
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(token_expired()),
+        Err(e) => return Err(AppError::internal("read staging file", e)),
+    };
+    serde_json::from_slice(&bytes).map_err(|e| AppError::internal("parse staging file", e))
+}
+
+/// 提交成功后删除暂存文件（失败忽略）。
+pub fn remove_staged(cfg: &Config, token: &str) {
+    if is_valid_token(token) {
+        let _ = std::fs::remove_file(staging_path(cfg, token));
+    }
+}

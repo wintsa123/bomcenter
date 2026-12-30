@@ -1,0 +1,329 @@
+/* 物料相关组件共享样式：AttributeFilter / PartDrawer / PartFormModal / PartPicker / QtyEditor / BomItemFormModal */
+
+/* ---------- AttributeFilter ---------- */
+.attr-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.attr-filter-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.attr-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.attr-filter-row .attr-cond-key {
+  width: 190px;
+  max-width: 100%;
+}
+.attr-filter-row .attr-cond-op {
+  width: 112px;
+  flex: 0 0 auto;
+}
+.attr-filter-row .attr-cond-value {
+  flex: 1 1 180px;
+  min-width: 150px;
+  max-width: 320px;
+}
+.attr-filter-exists {
+  flex: 1 1 180px;
+  min-width: 150px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 20px;
+}
+.attr-filter-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.attr-filter-hint {
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+/* ---------- PartDrawer ---------- */
+.part-drawer .ant-drawer-content-wrapper {
+  max-width: 100vw;
+}
+.part-drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.part-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.part-drawer-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.part-drawer-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.part-drawer-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.part-drawer-tags .ant-tag {
+  margin-inline-end: 0;
+}
+.part-drawer-desc {
+  color: #475569;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.part-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.part-drawer-section-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #eef2f7;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.part-drawer-section-title .muted {
+  font-weight: 400;
+  font-size: 12px;
+}
+.part-drawer-empty-note {
+  padding: 4px 0;
+  color: #94a3b8;
+  font-size: 12px;
+}
+.part-drawer-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.kv-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.kv-row {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.kv-row + .kv-row {
+  border-top: 1px solid #eef2f7;
+}
+.kv-k {
+  color: #64748b;
+}
+.kv-v {
+  min-width: 0;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+.kv-v .ant-typography {
+  margin-bottom: 0 !important;
+}
+.attr-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.attr-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid #e5e9f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+.attr-item-label {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 18px;
+}
+.attr-item-value {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.usage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.usage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid #e5e9f0;
+  border-radius: 8px;
+}
+.usage-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.usage-row-link {
+  color: #2563eb;
+  font-weight: 600;
+  text-decoration: none;
+}
+.usage-row-link:hover {
+  text-decoration: underline;
+}
+.usage-row-qty {
+  color: #334155;
+  font-size: 12px;
+}
+.usage-row-designators {
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- PartFormModal ---------- */
+.attr-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid #eef2f7;
+}
+.attr-editor-title {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
+}
+.attr-editor-empty {
+  color: #94a3b8;
+  font-size: 12px;
+}
+.attr-editor-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.attr-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.attr-editor-row .attr-editor-key {
+  width: 220px;
+  flex: 0 0 220px;
+}
+.attr-editor-row .attr-editor-value {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+/* ---------- PartPicker ---------- */
+.part-picker-option {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0;
+}
+.part-picker-option-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  line-height: 20px;
+}
+.part-picker-option-value {
+  color: #0f172a;
+  font-weight: 600;
+}
+.part-picker-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #eef2f7;
+  color: #475569;
+  font-size: 11px;
+  line-height: 17px;
+}
+.part-picker-option-meta {
+  color: #475569;
+  font-size: 12px;
+}
+.part-picker-option-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 16px;
+}
+.part-picker-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 0;
+}
+
+/* ---------- QtyEditor ---------- */
+.qty-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.qty-editor .ant-input-number {
+  width: 82px;
+}
+.qty-warn {
+  color: #fa8c16;
+  font-size: 14px;
+  cursor: help;
+}
+
+/* ---------- BomItemFormModal ---------- */
+.bom-item-part-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.bom-item-part-field > .ant-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bom-item-part-field > .ant-btn {
+  flex: 0 0 auto;
+}

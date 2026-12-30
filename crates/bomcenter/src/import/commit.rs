@@ -1,0 +1,807 @@
+//! 导入提交：在单个 SQLite 事务内完成工程创建/覆盖/合并、分类与属性定义、
+//! 物料 find_or_create 与 BOM 行合并。
+//!
+//! 约定：
+//! - 事务内任何错误（含业务错误：409/404/400）都会回滚，不会留下半成品；
+//! - 只有提交成功后才删除暂存文件；失败时暂存保留，可调整参数重试；
+//! - `lines_created` = 实际插入的 BOM 行数；`lines_merged` = 因同一 part 合并不再
+//!   新增的行数（创建/覆盖模式为“本次输入行数 - 实际插入行数”，合并模式为命中已有
+//!   BOM 行并合并的次数）；`lines_removed` 仅覆盖模式非零（被清空的旧行数）。
+
+use crate::api_types::{
+    ImportCommitRequest, ImportCommitResponse, ImportMode, ImportWarning, PreviewRow,
+};
+use crate::domain::{attr, category, dedupe, designator};
+use crate::error::AppError;
+use crate::import::staging::{self, KIND_JLC, KIND_TABLE};
+use crate::import::table::{self, analyze_table, merge_notes};
+use crate::import::warning;
+use crate::state::AppState;
+use crate::util::now_iso;
+use sqlx::{Sqlite, Transaction};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const MAX_COMMIT_WARNINGS_PER_CODE: usize = 20;
+const UNNAMED_PART_VALUE: &str = "未命名物料";
+
+#[derive(Default)]
+struct Counters {
+    parts_created: i64,
+    parts_reused: i64,
+    parts_updated: i64,
+    lines_created: i64,
+    lines_merged: i64,
+}
+
+/// 提交阶段提示收集器：同一 code 最多保留 20 条，避免刷屏。
+#[derive(Default)]
+struct CommitWarnings {
+    warnings: Vec<ImportWarning>,
+    counts: HashMap<&'static str, usize>,
+}
+
+impl CommitWarnings {
+    fn push(&mut self, code: &'static str, message: impl Into<String>) {
+        let count = self.counts.entry(code).or_insert(0);
+        if *count >= MAX_COMMIT_WARNINGS_PER_CODE {
+            return;
+        }
+        *count += 1;
+        self.warnings.push(warning(None, "warn", code, message));
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AttrDefRow {
+    id: i64,
+    label: String,
+    data_type: String,
+    unit: String,
+}
+
+struct RowAttr {
+    def: AttrDefRow,
+    value_text: String,
+    value_num: Option<f64>,
+}
+
+struct MergedLine {
+    part_id: i64,
+    designators: Vec<String>,
+    qty: i64,
+    note: String,
+    assembly: String,
+    confirm_status: String,
+    row_no: usize,
+}
+
+// ---------------------------------------------------------------------------
+// 行 / 属性 / 分类预处理
+// ---------------------------------------------------------------------------
+
+/// 提交阶段的最终归一化：trim、value 回退、supplier_part 大写、位号规范化、qty 范围校验。
+fn prepare_row(row: &PreviewRow) -> Result<PreviewRow, AppError> {
+    if !(0..=table::MAX_QTY).contains(&row.qty) {
+        return Err(AppError::bad_request(
+            "INVALID_QTY",
+            format!(
+                "第 {} 行数量 {} 超出允许范围（0..={}）",
+                row.row,
+                row.qty,
+                table::MAX_QTY
+            ),
+        ));
+    }
+    let mut out = PreviewRow::empty(row.row);
+    out.source_ref = row.source_ref.clone();
+    out.designators = designator::normalize_designators(row.designators.trim());
+    out.qty = row.qty;
+    out.value = row.value.trim().to_string();
+    out.package = row.package.trim().to_string();
+    out.mpn = row.mpn.trim().to_string();
+    out.manufacturer = row.manufacturer.trim().to_string();
+    out.supplier = row.supplier.trim().to_string();
+    out.supplier_part = dedupe::normalize_supplier_part(row.supplier_part.trim());
+    out.assembly = row.assembly.trim().to_string();
+    out.confirm_status = row.confirm_status.trim().to_string();
+    out.note = row.note.trim().to_string();
+    out.description = row.description.trim().to_string();
+    out.datasheet_url = row.datasheet_url.trim().to_string();
+    out.category = row.category.trim().to_string();
+    out.attributes = row.attributes.clone();
+    // value 回退：mpn → supplier_part → “未命名物料”。
+    if out.value.is_empty() {
+        if !out.mpn.is_empty() {
+            out.value = out.mpn.clone();
+        } else if !out.supplier_part.is_empty() {
+            out.value = out.supplier_part.clone();
+        } else {
+            out.value = UNNAMED_PART_VALUE.to_string();
+        }
+    }
+    Ok(out)
+}
+
+async fn ensure_category(
+    tx: &mut Transaction<'_, Sqlite>,
+    name: &str,
+) -> Result<i64, AppError> {
+    if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM categories WHERE name = ?")
+        .bind(name)
+        .fetch_optional(&mut **tx)
+        .await?
+    {
+        return Ok(id);
+    }
+    let sort_order = category::sort_index(name);
+    let result = sqlx::query("INSERT INTO categories (name, sort_order) VALUES (?, ?)")
+        .bind(name)
+        .bind(sort_order)
+        .execute(&mut **tx)
+        .await?;
+    Ok(result.last_insert_rowid())
+}
+
+async fn ensure_attribute_def(
+    tx: &mut Transaction<'_, Sqlite>,
+    key: &str,
+    label: &str,
+    data_type: &str,
+    unit: &str,
+    sort_order: i32,
+) -> Result<AttrDefRow, AppError> {
+    if let Some((id, existing_label, existing_type, existing_unit)) = sqlx::query_as::<
+        _,
+        (i64, String, String, String),
+    >("SELECT id, label, data_type, unit FROM attribute_defs WHERE key = ?")
+    .bind(key)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(AttrDefRow {
+            id,
+            label: existing_label,
+            data_type: existing_type,
+            unit: existing_unit,
+        });
+    }
+    let result = sqlx::query(
+        "INSERT INTO attribute_defs (key, label, data_type, unit, sort_order, filterable) VALUES (?, ?, ?, ?, ?, 1)",
+    )
+    .bind(key)
+    .bind(label)
+    .bind(data_type)
+    .bind(unit)
+    .bind(sort_order)
+    .execute(&mut **tx)
+    .await?;
+    Ok(AttrDefRow {
+        id: result.last_insert_rowid(),
+        label: label.to_string(),
+        data_type: data_type.to_string(),
+        unit: unit.to_string(),
+    })
+}
+
+/// 把行的属性（显示标签 → 值）转换为属性定义与值：过滤空值/`-`/`N/A`，
+/// 同 key 只保留第一个非空值；未知属性按样本值推断 data_type/unit 并自动注册。
+async fn prepare_attrs(
+    tx: &mut Transaction<'_, Sqlite>,
+    attributes: &BTreeMap<String, String>,
+) -> Result<Vec<RowAttr>, AppError> {
+    let mut out: Vec<RowAttr> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (label, raw_value) in attributes {
+        let value_text = raw_value.trim();
+        if table::is_blank_attr_value(value_text) {
+            continue;
+        }
+        let spec = attr::attr_spec(label);
+        if !seen.insert(spec.key.clone()) {
+            continue;
+        }
+        let (data_type, unit) = match spec.data_type {
+            Some(dt) => (dt, spec.unit.unwrap_or("").to_string()),
+            None => {
+                let (dt, unit) = attr::suggest_data_type(&spec, value_text);
+                (dt, unit)
+            }
+        };
+        let label = if spec.label.is_empty() {
+            label.trim().to_string()
+        } else {
+            spec.label.clone()
+        };
+        let def = ensure_attribute_def(tx, &spec.key, &label, data_type, &unit, spec.sort_order)
+            .await?;
+        let value_num = attr::compute_value_num(value_text, &def.data_type, &def.unit);
+        out.push(RowAttr {
+            def,
+            value_text: value_text.to_string(),
+            value_num,
+        });
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// 物料 find_or_create 与属性补齐
+// ---------------------------------------------------------------------------
+
+async fn apply_attrs_to_existing(
+    tx: &mut Transaction<'_, Sqlite>,
+    part_id: i64,
+    attrs: &[RowAttr],
+    warnings: &mut CommitWarnings,
+) -> Result<(), AppError> {
+    let existing: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT attribute_id, value_text FROM part_attributes WHERE part_id = ?",
+    )
+    .bind(part_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let existing: HashMap<i64, String> = existing.into_iter().collect();
+    for attr in attrs {
+        if let Some(old) = existing.get(&attr.def.id) {
+            if old.trim() != attr.value_text.trim() {
+                warnings.push(
+                    "ATTR_CONFLICT",
+                    format!(
+                        "物料已有属性“{}”=“{}”，保留原值，未覆盖本次值“{}”",
+                        attr.def.label, old, attr.value_text
+                    ),
+                );
+            }
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO part_attributes (part_id, attribute_id, value_text, value_num) VALUES (?, ?, ?, ?)",
+        )
+        .bind(part_id)
+        .bind(attr.def.id)
+        .bind(&attr.value_text)
+        .bind(attr.value_num)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn find_or_create_part(
+    tx: &mut Transaction<'_, Sqlite>,
+    row: &PreviewRow,
+    category_id: i64,
+    attrs: &[RowAttr],
+    counters: &mut Counters,
+    warnings: &mut CommitWarnings,
+) -> Result<i64, AppError> {
+    let dedupe_key = dedupe::dedupe_key(
+        &row.value,
+        &row.package,
+        &row.mpn,
+        &row.manufacturer,
+        &row.supplier_part,
+        category_id,
+    );
+    let existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
+        "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE dedupe_key = ?",
+    )
+    .bind(&dedupe_key)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    if let Some(values) = existing {
+        let part_id = values.0;
+        let mut current = [
+            values.1, values.2, values.3, values.4, values.5, values.6, values.7, values.8,
+        ];
+        let incoming = [
+            &row.value,
+            &row.package,
+            &row.mpn,
+            &row.manufacturer,
+            &row.supplier,
+            &row.supplier_part,
+            &row.description,
+            &row.datasheet_url,
+        ];
+        let mut changed = false;
+        for index in 0..8 {
+            if current[index].trim().is_empty() && !incoming[index].is_empty() {
+                current[index] = incoming[index].clone();
+                changed = true;
+            }
+        }
+        if changed {
+            let now = now_iso();
+            sqlx::query(
+                "UPDATE parts SET value = ?, package = ?, mpn = ?, manufacturer = ?, supplier = ?, supplier_part = ?, description = ?, datasheet_url = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&current[0])
+            .bind(&current[1])
+            .bind(&current[2])
+            .bind(&current[3])
+            .bind(&current[4])
+            .bind(&current[5])
+            .bind(&current[6])
+            .bind(&current[7])
+            .bind(&now)
+            .bind(part_id)
+            .execute(&mut **tx)
+            .await?;
+            counters.parts_updated += 1;
+        }
+        counters.parts_reused += 1;
+        // 已有属性不覆盖，只补齐缺失 key；冲突给出 ATTR_CONFLICT 提示。
+        apply_attrs_to_existing(tx, part_id, attrs, warnings).await?;
+        return Ok(part_id);
+    }
+
+    let now = now_iso();
+    let result = sqlx::query(
+        "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&dedupe_key)
+    .bind(category_id)
+    .bind(&row.value)
+    .bind(&row.package)
+    .bind(&row.mpn)
+    .bind(&row.manufacturer)
+    .bind(&row.supplier)
+    .bind(&row.supplier_part)
+    .bind(&row.description)
+    .bind(&row.datasheet_url)
+    .bind(&now)
+    .bind(&now)
+    .execute(&mut **tx)
+    .await?;
+    let part_id = result.last_insert_rowid();
+    counters.parts_created += 1;
+    for attr in attrs {
+        sqlx::query(
+            "INSERT INTO part_attributes (part_id, attribute_id, value_text, value_num) VALUES (?, ?, ?, ?)",
+        )
+        .bind(part_id)
+        .bind(attr.def.id)
+        .bind(&attr.value_text)
+        .bind(attr.value_num)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(part_id)
+}
+
+// ---------------------------------------------------------------------------
+// 工程模式
+// ---------------------------------------------------------------------------
+
+fn invalid_project_name() -> AppError {
+    AppError::bad_request(
+        "INVALID_PROJECT_NAME",
+        "工程名称不能为空，且长度不能超过 100 个字符",
+    )
+}
+
+fn require_target_project(target_project_id: Option<i64>, mode: &ImportMode) -> Result<i64, AppError> {
+    target_project_id.ok_or_else(|| {
+        AppError::bad_request(
+            "TARGET_PROJECT_REQUIRED",
+            format!("{} 模式需要提供 target_project_id", mode.as_str()),
+        )
+    })
+}
+
+async fn load_project(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: i64,
+) -> Result<(i64, String), AppError> {
+    sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM projects WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::not_found_code("PROJECT_NOT_FOUND", format!("目标工程 {id} 不存在"))
+        })
+}
+
+/// 处理工程创建/覆盖/合并，返回 (project_id, project_name, lines_removed)。
+async fn setup_project(
+    tx: &mut Transaction<'_, Sqlite>,
+    req: &ImportCommitRequest,
+    source_type: &str,
+    source_file: &str,
+) -> Result<(i64, String, i64), AppError> {
+    let now = now_iso();
+    let description = req.project.description.trim();
+    match req.mode {
+        ImportMode::Create => {
+            let name = req.project.name.trim();
+            if name.is_empty() || name.chars().count() > staging::MAX_PROJECT_NAME_LEN {
+                return Err(invalid_project_name());
+            }
+            // projects.name 列带 COLLATE NOCASE，按列排序规则做不区分大小写的同名检查。
+            if let Some(existing_id) =
+                sqlx::query_scalar::<_, i64>("SELECT id FROM projects WHERE name = ?")
+                    .bind(name)
+                    .fetch_optional(&mut **tx)
+                    .await?
+            {
+                return Err(AppError::conflict(
+                    "PROJECT_NAME_EXISTS",
+                    format!("工程“{name}”已存在"),
+                )
+                .with_details(serde_json::json!({ "existing_project_id": existing_id })));
+            }
+            let result = sqlx::query(
+                "INSERT INTO projects (name, description, source_type, source_file, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(name)
+            .bind(description)
+            .bind(source_type)
+            .bind(source_file)
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut **tx)
+            .await?;
+            Ok((result.last_insert_rowid(), name.to_string(), 0))
+        }
+        ImportMode::Replace => {
+            let target = require_target_project(req.target_project_id, &req.mode)?;
+            let (id, name) = load_project(tx, target).await?;
+            let removed = sqlx::query("DELETE FROM bom_items WHERE project_id = ?")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected() as i64;
+            sqlx::query(
+                "UPDATE projects SET source_type = ?, source_file = ?, description = CASE WHEN ? <> '' THEN ? ELSE description END, updated_at = ? WHERE id = ?",
+            )
+            .bind(source_type)
+            .bind(source_file)
+            .bind(description)
+            .bind(description)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+            Ok((id, name, removed))
+        }
+        ImportMode::Merge => {
+            let target = require_target_project(req.target_project_id, &req.mode)?;
+            let (id, name) = load_project(tx, target).await?;
+            sqlx::query(
+                "UPDATE projects SET source_type = ?, source_file = ?, description = CASE WHEN ? <> '' THEN ? ELSE description END, updated_at = ? WHERE id = ?",
+            )
+            .bind(source_type)
+            .bind(source_file)
+            .bind(description)
+            .bind(description)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+            Ok((id, name, 0))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BOM 行写入
+// ---------------------------------------------------------------------------
+
+async fn insert_bom_item(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: i64,
+    line: &MergedLine,
+) -> Result<i64, AppError> {
+    let now = now_iso();
+    let designators = line.designators.join(",");
+    let result = sqlx::query(
+        "INSERT INTO bom_items (project_id, part_id, designators, qty, note, assembly, confirm_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(project_id)
+    .bind(line.part_id)
+    .bind(&designators)
+    .bind(line.qty)
+    .bind(&line.note)
+    .bind(&line.assembly)
+    .bind(&line.confirm_status)
+    .bind(&now)
+    .bind(&now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.last_insert_rowid())
+}
+
+/// 把内存中合并后的导入行写入项目 BOM：创建/覆盖直接插入；合并模式命中已有同 part
+/// 行时更新（位号并集、数量相加、备注去重拼接、空字段补齐）。
+async fn write_bom_lines(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: i64,
+    lines: &[MergedLine],
+    input_rows: usize,
+    mode: &ImportMode,
+    counters: &mut Counters,
+    warnings: &mut CommitWarnings,
+) -> Result<(), AppError> {
+    match mode {
+        ImportMode::Create | ImportMode::Replace => {
+            counters.lines_created = lines.len() as i64;
+            counters.lines_merged = input_rows as i64 - lines.len() as i64;
+            for line in lines {
+                insert_bom_item(tx, project_id, line).await?;
+            }
+        }
+        ImportMode::Merge => {
+            for line in lines {
+                let existing = sqlx::query_as::<_, (i64, String, i64, String, String, String)>(
+                    "SELECT id, designators, qty, note, assembly, confirm_status FROM bom_items WHERE project_id = ? AND part_id = ? ORDER BY id LIMIT 1",
+                )
+                .bind(project_id)
+                .bind(line.part_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if let Some((id, old_designators, old_qty, old_note, old_assembly, old_confirm)) =
+                    existing
+                {
+                    let new_designators = table::merge_designators(
+                        &old_designators,
+                        &line.designators.join(","),
+                    );
+                    let new_qty = old_qty + line.qty;
+                    let new_note = merge_notes(&old_note, &line.note);
+                    let new_assembly = if old_assembly.trim().is_empty() {
+                        line.assembly.clone()
+                    } else {
+                        old_assembly
+                    };
+                    let new_confirm = if old_confirm.trim().is_empty() {
+                        line.confirm_status.clone()
+                    } else {
+                        old_confirm
+                    };
+                    if !line.assembly.is_empty()
+                        && !new_assembly.trim().is_empty()
+                        && line.assembly != new_assembly
+                    {
+                        warnings.push(
+                            "LINE_FIELD_CONFLICT",
+                            format!("第 {} 行：物料已存在 BOM 行的装配状态不同，保留原值", line.row_no),
+                        );
+                    }
+                    if !line.confirm_status.is_empty()
+                        && !new_confirm.trim().is_empty()
+                        && line.confirm_status != new_confirm
+                    {
+                        warnings.push(
+                            "LINE_FIELD_CONFLICT",
+                            format!(
+                                "第 {} 行：物料已存在 BOM 行的确认状态不同，保留原值",
+                                line.row_no
+                            ),
+                        );
+                    }
+                    let now = now_iso();
+                    sqlx::query(
+                        "UPDATE bom_items SET designators = ?, qty = ?, note = ?, assembly = ?, confirm_status = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&new_designators)
+                    .bind(new_qty)
+                    .bind(&new_note)
+                    .bind(&new_assembly)
+                    .bind(&new_confirm)
+                    .bind(&now)
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?;
+                    counters.lines_merged += 1;
+                } else {
+                    insert_bom_item(tx, project_id, line).await?;
+                    counters.lines_created += 1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 入口
+// ---------------------------------------------------------------------------
+
+/// 提交导入：读取暂存、重新生成待导入行，在单个事务内落库。
+pub async fn commit_import(
+    state: &AppState,
+    req: ImportCommitRequest,
+) -> Result<ImportCommitResponse, AppError> {
+    let cfg = &state.cfg;
+    staging::cleanup_staging(cfg);
+    let staged = staging::load_staged(cfg, &req.token)?;
+
+    // 生成待导入行与预览阶段提示。
+    let (input_rows, preview_warnings) = match staged.kind.as_str() {
+        KIND_TABLE => {
+            let table = staged
+                .table
+                .as_ref()
+                .ok_or_else(|| AppError::internal("staging table missing", "暂存数据缺少表格内容"))?;
+            let analyzed = analyze_table(
+                table,
+                req.sheet.as_deref(),
+                req.header_row,
+                req.mapping.as_ref(),
+                req.attribute_columns.as_deref(),
+            )?;
+            (analyzed.rows, analyzed.warnings)
+        }
+        KIND_JLC => (
+            staged.jlc_items.clone().unwrap_or_default(),
+            staged.jlc_warnings.clone(),
+        ),
+        other => {
+            return Err(AppError::internal(
+                "staging kind unknown",
+                format!("未知的暂存数据类型：{other}"),
+            ));
+        }
+    };
+    if input_rows.is_empty() {
+        return Err(AppError::bad_request(
+            "NO_VALID_ROWS",
+            "没有可导入的有效数据行，请检查表头/映射或文件内容",
+        ));
+    }
+
+    let source_type = staged.detected_format.clone();
+    let source_file = staged.original_name.clone();
+    let input_count = input_rows.len();
+
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| AppError::internal("begin import transaction", e))?;
+
+    let (project_id, project_name, lines_removed) =
+        setup_project(&mut tx, &req, &source_type, &source_file).await?;
+
+    let mut counters = Counters::default();
+    let mut commit_warnings = CommitWarnings::default();
+    let mut lines: Vec<MergedLine> = Vec::new();
+    let mut line_index: HashMap<i64, usize> = HashMap::new();
+
+    for raw_row in &input_rows {
+        let row = prepare_row(raw_row)?;
+
+        // 分类：行内 category（内置分类名）→ 缺失时按位号/文本推断 → 兜底默认分类。
+        let category_name = if row.category.is_empty() {
+            category::infer_category(
+                None,
+                &[],
+                &row.designators,
+                &format!("{} {}", row.value, row.description),
+            )
+            .to_string()
+        } else {
+            row.category.clone()
+        };
+        let category_name = if category_name.is_empty() {
+            category::DEFAULT_CATEGORY.to_string()
+        } else {
+            category_name
+        };
+        let category_id = ensure_category(&mut tx, &category_name).await?;
+
+        // 属性定义与数值（未知属性按首个样本值推断类型/单位）。
+        let attr_rows = prepare_attrs(&mut tx, &row.attributes).await?;
+
+        // 物料 find_or_create。
+        let part_id = find_or_create_part(
+            &mut tx,
+            &row,
+            category_id,
+            &attr_rows,
+            &mut counters,
+            &mut commit_warnings,
+        )
+        .await?;
+
+        // 内存中按 part_id 合并本次导入的行。
+        let mut designator_list = designator::parse_designators(&row.designators);
+        designator_list.sort_by(|a, b| designator::natural_cmp(a, b));
+        designator_list.dedup();
+        match line_index.get(&part_id) {
+            Some(&index) => {
+                let line = &mut lines[index];
+                line.designators.extend(designator_list);
+                line.designators
+                    .sort_by(|a, b| designator::natural_cmp(a, b));
+                line.designators.dedup();
+                line.qty += row.qty;
+                line.note = merge_notes(&line.note, &row.note);
+                if line.assembly.is_empty() {
+                    line.assembly = row.assembly.clone();
+                } else if !row.assembly.is_empty() && row.assembly != line.assembly {
+                    commit_warnings.push(
+                        "LINE_FIELD_CONFLICT",
+                        format!(
+                            "第 {} 行：同一物料的装配状态“{}”与先前行“{}”不一致，保留先出现的值",
+                            row.row, row.assembly, line.assembly
+                        ),
+                    );
+                }
+                if line.confirm_status.is_empty() {
+                    line.confirm_status = row.confirm_status.clone();
+                } else if !row.confirm_status.is_empty()
+                    && row.confirm_status != line.confirm_status
+                {
+                    commit_warnings.push(
+                        "LINE_FIELD_CONFLICT",
+                        format!(
+                            "第 {} 行：同一物料的确认状态“{}”与先前行“{}”不一致，保留先出现的值",
+                            row.row, row.confirm_status, line.confirm_status
+                        ),
+                    );
+                }
+            }
+            None => {
+                line_index.insert(part_id, lines.len());
+                lines.push(MergedLine {
+                    part_id,
+                    designators: designator_list,
+                    qty: row.qty,
+                    note: row.note.clone(),
+                    assembly: row.assembly.clone(),
+                    confirm_status: row.confirm_status.clone(),
+                    row_no: row.row,
+                });
+            }
+        }
+    }
+
+    write_bom_lines(
+        &mut tx,
+        project_id,
+        &lines,
+        input_count,
+        &req.mode,
+        &mut counters,
+        &mut commit_warnings,
+    )
+    .await?;
+
+    let mut designator_union: HashSet<String> = HashSet::new();
+    let mut total_qty: i64 = 0;
+    for line in &lines {
+        total_qty += line.qty;
+        for d in &line.designators {
+            designator_union.insert(d.clone());
+        }
+    }
+    let designator_count = designator_union.len();
+
+    tx.commit()
+        .await
+        .map_err(|e| AppError::internal("commit import transaction", e))?;
+
+    // 只有提交成功后才删除暂存文件。
+    staging::remove_staged(cfg, &req.token);
+
+    let mut warnings = preview_warnings;
+    warnings.extend(commit_warnings.warnings);
+
+    Ok(ImportCommitResponse {
+        project_id,
+        project_name,
+        mode: req.mode,
+        parts_created: counters.parts_created,
+        parts_reused: counters.parts_reused,
+        parts_updated: counters.parts_updated,
+        lines_created: counters.lines_created,
+        lines_merged: counters.lines_merged,
+        lines_removed,
+        designator_count,
+        total_qty,
+        warnings,
+    })
+}

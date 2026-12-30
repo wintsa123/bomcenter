@@ -1,0 +1,48 @@
+# BOM 配件库 —— 开发/自建镜像用的 Compose 配置
+#
+# 用法（在仓库根目录或任意目录均可，-f 指向本文件）：
+#   docker compose -f docker/docker-compose.yml up -d --build
+#   docker compose -f docker/docker-compose.yml logs -f bomcenter
+#   docker compose -f docker/docker-compose.yml down
+#
+# 说明：
+# - 本文件位于 docker/ 下，build.context 为 `..`，即仓库根目录（Dockerfile 所在上下文）。
+# - 默认映射宿主机 18086 -> 容器 8080。要改端口，只改下面 ports 左侧，例如 "8088:8080"。
+# - 想改用已构建好的镜像（例如 dist 下离线导入的镜像），可注释掉 build 段，或直接使用
+#   docker/docker-compose.deploy.yml（scripts/build-docker.sh 会把它复制为 dist/docker-compose.yml）。
+# - 数据卷名为 bomcenter_bomcenter-data（项目名 bomcenter + 卷名 bomcenter-data），
+#   首次启动时由镜像内 /data 目录继承属主（UID/GID 10001）。
+
+name: bomcenter
+
+services:
+  bomcenter:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      # 可选：覆盖镜像源（默认已在 Dockerfile 中指向国内镜像/官方源）
+      # args:
+      #   NPM_REGISTRY: https://registry.npmmirror.com
+      #   CARGO_REGISTRY: sparse+https://rsproxy.cn/index/
+    image: bomcenter:0.1.0
+    container_name: bomcenter
+    ports:
+      # 宿主机端口:容器端口（容器内固定监听 8080，见 Dockerfile 的 BOM_BIND）
+      - "18086:8080"
+    volumes:
+      - bomcenter-data:/data
+    environment:
+      BOM_BIND: "0.0.0.0:8080"
+      BOM_DATA_DIR: /data
+      BOM_WEB_DIR: /app/www
+      BOM_LOG: info
+      # 可选：上传大小上限（MB，默认 32）与导入暂存保留时间（秒，默认 86400）
+      BOM_MAX_UPLOAD_MB: "32"
+      BOM_STAGING_TTL_SECS: "86400"
+      # 可选：时区（镜像内置 tzdata）
+      TZ: Asia/Shanghai
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+volumes:
+  bomcenter-data:

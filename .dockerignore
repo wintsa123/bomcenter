@@ -1,0 +1,36 @@
+# 构建上下文为仓库根目录（docker build -f docker/Dockerfile .）
+# 只保留 Dockerfile 真正需要的内容：crates/、web/ 源码与两个 lockfile、Cargo.toml。
+
+# 版本控制与编辑器
+.git
+.gitignore
+.gitattributes
+.agents
+.DS_Store
+.idea
+.vscode
+*.swp
+
+# 构建产物与本地缓存
+target/
+web/node_modules/
+web/dist/
+web/.vite/
+dist/
+.tmp/
+data/
+*.log
+*.db
+*.db-shm
+*.db-wal
+
+# 与 Docker 镜像无关的目录/文档（Dockerfile 在 docker/ 下，仍会被 Docker 读取；
+# 不忽略 docker/ 以免不同版本的 builder 行为不一致）
+scripts/
+docs/
+README.md
+*.md
+
+# 注意：不要忽略以下路径，否则镜像构建会失败或运行异常：
+#   Cargo.toml  Cargo.lock  VERSION  crates/  web/（含 package.json / package-lock.json /
+#   index.html / vite.config.ts / tsconfig.json / src/）
