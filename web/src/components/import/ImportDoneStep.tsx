@@ -61,6 +61,12 @@ export default function ImportDoneStep({
           <span className="import-done-label">总数量</span>
           <span>{result.total_qty}</span>
         </div>
+        {result.assets_saved > 0 && (
+          <div className="import-done-item">
+            <span className="import-done-label">工程图片</span>
+            <span>已保存 {result.assets_saved} 张原理图/PCB 预览图</span>
+          </div>
+        )}
       </div>
 
       <ImportWarnings warnings={result.warnings} />

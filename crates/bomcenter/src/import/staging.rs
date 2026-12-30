@@ -9,6 +9,7 @@
 use crate::api_types::{ImportWarning, PreviewRow, PreviewStats};
 use crate::config::Config;
 use crate::error::AppError;
+use crate::import::jlc::ExtractedAsset;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -30,6 +31,21 @@ pub struct TableData {
     pub sheets: Vec<SheetData>,
 }
 
+/// 暂存的一张工程图片资产（元数据；图片字节存在 `<token>.assets/<key>`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StagedAsset {
+    /// 图片文件名（如 `4e79300142a1fa2a.webp`），仅允许安全字符。
+    pub key: String,
+    /// schematic | pcb | panel | other
+    pub kind: String,
+    pub name: String,
+    pub doc_uuid: String,
+    pub mime: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub byte_size: i64,
+}
+
 /// 暂存到 `data_dir/staging/<token>.json` 的完整解析结果。
 ///
 /// 表格类保存所有工作表的原始行（用于切换 sheet/header_row/映射后重新生成预览），
@@ -48,6 +64,9 @@ pub struct StagedData {
     pub jlc_warnings: Vec<ImportWarning>,
     #[serde(default)]
     pub jlc_stats: Option<PreviewStats>,
+    /// 工程图片资产元数据（CSV/Excel 为空）。
+    #[serde(default)]
+    pub assets: Vec<StagedAsset>,
 }
 
 impl StagedData {
@@ -66,6 +85,7 @@ impl StagedData {
             jlc_items: None,
             jlc_warnings: Vec::new(),
             jlc_stats: None,
+            assets: Vec::new(),
         }
     }
 
@@ -86,8 +106,26 @@ impl StagedData {
             jlc_items: Some(items),
             jlc_warnings: warnings,
             jlc_stats: Some(stats),
+            assets: Vec::new(),
         }
     }
+}
+
+/// 把嘉立创解析出的图片资产元数据转成暂存结构。
+pub fn staged_assets_from(extracted: &[ExtractedAsset]) -> Vec<StagedAsset> {
+    extracted
+        .iter()
+        .map(|a| StagedAsset {
+            key: a.key.clone(),
+            kind: a.kind.clone(),
+            name: a.name.clone(),
+            doc_uuid: a.doc_uuid.clone(),
+            mime: a.mime.clone(),
+            width: a.width,
+            height: a.height,
+            byte_size: a.data.len() as i64,
+        })
+        .collect()
 }
 
 /// 生成新的暂存 token（UUID v4 小写带连字符）。
@@ -128,6 +166,57 @@ pub fn staging_path(cfg: &Config, token: &str) -> PathBuf {
     staging_dir(cfg).join(format!("{token}.json"))
 }
 
+/// 暂存图片资产目录：`staging/<token>.assets/`。
+pub fn assets_dir(cfg: &Config, token: &str) -> PathBuf {
+    staging_dir(cfg).join(format!("{token}.assets"))
+}
+
+/// 校验资产 key：只允许 `[A-Za-z0-9._-]`，长度 1..=80，拒绝路径成分与 `..`。
+pub fn is_valid_asset_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > 80 || key.contains("..") {
+        return false;
+    }
+    key.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// 写入某张暂存资产图片（目录不存在时自动创建）。
+pub fn save_asset_blob(cfg: &Config, token: &str, key: &str, data: &[u8]) -> Result<(), AppError> {
+    validate_token(token)?;
+    if !is_valid_asset_key(key) {
+        return Err(AppError::internal(
+            "invalid asset key",
+            format!("暂存资产 key 非法：{key}"),
+        ));
+    }
+    let dir = assets_dir(cfg, token);
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal("create staging assets dir", e))?;
+    let path = dir.join(key);
+    std::fs::write(&path, data).map_err(|e| AppError::internal("write staging asset", e))?;
+    Ok(())
+}
+
+/// 读取某张暂存资产图片；不存在返回 None。
+pub fn load_asset_blob(cfg: &Config, token: &str, key: &str) -> Option<Vec<u8>> {
+    if !is_valid_token(token) || !is_valid_asset_key(key) {
+        return None;
+    }
+    let path = assets_dir(cfg, token).join(key);
+    let meta = std::fs::metadata(&path).ok()?;
+    if is_expired(&meta, cfg.staging_ttl_secs) {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    std::fs::read(&path).ok()
+}
+
+/// 删除某 token 的暂存资产目录（忽略错误）。
+pub fn remove_assets_dir(cfg: &Config, token: &str) {
+    if is_valid_token(token) {
+        let _ = std::fs::remove_dir_all(assets_dir(cfg, token));
+    }
+}
+
 pub fn token_expired() -> AppError {
     AppError::bad_request(
         "TOKEN_EXPIRED",
@@ -157,6 +246,13 @@ pub fn cleanup_staging(cfg: &Config) {
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        if meta.is_dir() {
+            // 资产目录：按目录 mtime 判断过期；过期整个删除。
+            if is_expired(&meta, cfg.staging_ttl_secs) {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+            continue;
+        }
         if !meta.is_file() {
             continue;
         }
@@ -206,5 +302,6 @@ pub fn load_staged(cfg: &Config, token: &str) -> Result<StagedData, AppError> {
 pub fn remove_staged(cfg: &Config, token: &str) {
     if is_valid_token(token) {
         let _ = std::fs::remove_file(staging_path(cfg, token));
+        let _ = std::fs::remove_dir_all(assets_dir(cfg, token));
     }
 }

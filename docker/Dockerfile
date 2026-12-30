@@ -1,7 +1,7 @@
 # BOM 配件库（bomcenter）多阶段构建
 #
 # 在仓库根目录构建：
-#   docker build -f docker/Dockerfile -t bomcenter:0.1.0 .
+#   docker build -f docker/Dockerfile -t bomcenter:0.2.0 .
 # 或者使用脚本：scripts/build-docker.sh
 #
 # 可选构建参数（国内网络可直接用默认值，默认已经指向镜像站）：

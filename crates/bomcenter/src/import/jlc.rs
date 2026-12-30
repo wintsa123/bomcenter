@@ -26,12 +26,34 @@ pub const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 200 * 1024 * 1024;
 pub const JLC_PREVIEW_LIMIT: usize = 200;
 pub const WARNING_PER_CODE_LIMIT: usize = 20;
 
+/// 工程图片资产上限：单张 <= 2MB，总计 <= 12MB，最多 30 张。
+pub const MAX_ASSET_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_ASSETS_TOTAL_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_ASSET_COUNT: usize = 30;
+
+/// 从嘉立创工程包中提取的一张图片（原理图页 / PCB 预览图）。
+#[derive(Debug, Clone)]
+pub struct ExtractedAsset {
+    /// 图片在包内的文件名（不含目录），用作暂存 key 与去重标识。
+    pub key: String,
+    /// schematic | pcb | panel | other
+    pub kind: String,
+    pub name: String,
+    pub doc_uuid: String,
+    pub mime: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub data: Vec<u8>,
+}
+
 /// 嘉立创工程解析结果（分组后的 BOM 预览行、提示与统计）。
 #[derive(Debug, Clone, Default)]
 pub struct JlcParsed {
     pub items: Vec<PreviewRow>,
     pub warnings: Vec<ImportWarning>,
     pub stats: PreviewStats,
+    /// 工程图片资产（原理图 / PCB 预览图），CSV/Excel 没有。
+    pub assets: Vec<ExtractedAsset>,
 }
 
 /// ZIP 容器解析结果：嘉立创工程或内嵌的表格工作簿。
@@ -74,6 +96,10 @@ struct RawParse {
     devices: HashMap<String, DeviceMeta>,
     pages: Vec<PageData>,
     bad_lines: usize,
+    /// 文档标题：uuid -> (docType, title)。用于把 IMAGE/<uuid>.webp 映射为原理图/PCB。
+    doc_titles: HashMap<String, (String, String)>,
+    /// 当前 DOCHEAD 的 uuid（META 记录据此归属文档标题）。
+    current_doc_uuid: Option<String>,
 }
 
 fn value_to_string(value: &Value) -> Option<String> {
@@ -151,6 +177,17 @@ fn parse_stream(stream: &str, state: &mut RawParse) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            if !uuid.is_empty() && !doc_type.is_empty() {
+                state
+                    .doc_titles
+                    .entry(uuid.clone())
+                    .or_insert_with(|| (doc_type.to_string(), String::new()));
+            }
+            state.current_doc_uuid = if uuid.is_empty() {
+                None
+            } else {
+                Some(uuid.clone())
+            };
             current_page = None;
             current_device = None;
             if doc_type == "SCH_PAGE" {
@@ -164,6 +201,22 @@ fn parse_stream(stream: &str, state: &mut RawParse) {
                 current_device = Some(uuid);
             }
             continue;
+        }
+
+        // META 记录：文档标题（SCH_PAGE / PCB / PANEL 等），用于图片命名与类型映射。
+        if record_type == "META" {
+            if let Some(doc_uuid) = state.current_doc_uuid.clone() {
+                if let Some(title) = body.get("title").and_then(|v| v.as_str()) {
+                    let title = title.trim();
+                    if !title.is_empty() {
+                        if let Some(entry) = state.doc_titles.get_mut(&doc_uuid) {
+                            if entry.1.is_empty() {
+                                entry.1 = title.to_string();
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if let Some(device_uuid) = &current_device {
@@ -626,6 +679,7 @@ fn build_jlc_rows(state: &RawParse) -> JlcParsed {
         items,
         warnings,
         stats,
+        assets: Vec::new(),
     }
 }
 
@@ -703,6 +757,206 @@ fn read_zip_entry<R: IoRead + Seek>(
     }
     *budget += out.len() as u64;
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// 工程图片资产：文档标题收集、MIME / 类型映射、尺寸解析
+// ---------------------------------------------------------------------------
+
+/// 从记录流中收集 `DOCHEAD` + `META.title`：uuid -> (docType, title)。
+fn collect_doc_titles(stream: &str, out: &mut HashMap<String, (String, String)>) {
+    let mut current: Option<String> = None;
+    for raw_line in stream.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((head_str, body_str)) = line.split_once("||") else {
+            continue;
+        };
+        let Ok(head) = serde_json::from_str::<Value>(head_str.trim()) else {
+            continue;
+        };
+        let record_type = head.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if record_type != "DOCHEAD" && record_type != "META" {
+            continue;
+        }
+        let body_text = body_str.trim().trim_end_matches('|').trim();
+        if body_text.is_empty() {
+            continue;
+        }
+        let Ok(body) = serde_json::from_str::<Value>(body_text) else {
+            continue;
+        };
+        if record_type == "DOCHEAD" {
+            let doc_type = body.get("docType").and_then(|v| v.as_str()).unwrap_or("");
+            let uuid = body
+                .get("uuid")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !uuid.is_empty() && !doc_type.is_empty() {
+                out.entry(uuid.clone())
+                    .or_insert_with(|| (doc_type.to_string(), String::new()));
+                current = Some(uuid);
+            } else {
+                current = None;
+            }
+        } else if let Some(uuid) = &current {
+            if let Some(title) = body.get("title").and_then(|v| v.as_str()) {
+                let title = title.trim();
+                if !title.is_empty() {
+                    if let Some(entry) = out.get_mut(uuid) {
+                        if entry.1.is_empty() {
+                            entry.1 = title.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 由图片扩展名判断 MIME；不支持的类型返回 None。
+fn image_mime_from_name(name: &str) -> Option<String> {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".webp") {
+        Some("image/webp".to_string())
+    } else if lower.ends_with(".png") {
+        Some("image/png".to_string())
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg".to_string())
+    } else {
+        None
+    }
+}
+
+/// 文档类型 → 资产类型：schematic | pcb | panel | other。
+fn asset_kind_for_doc_type(doc_type: &str) -> String {
+    match doc_type.to_ascii_uppercase().as_str() {
+        "SCH_PAGE" | "SCH" | "SCH_PAGE2" => "schematic".to_string(),
+        "PCB" => "pcb".to_string(),
+        "PANEL" => "panel".to_string(),
+        _ => "other".to_string(),
+    }
+}
+
+/// 没有标题时的默认名称。
+fn default_asset_name(kind: &str, doc_uuid: &str) -> String {
+    let prefix = match kind {
+        "schematic" => "原理图",
+        "pcb" => "PCB",
+        "panel" => "面板",
+        _ => "图片",
+    };
+    let short: String = doc_uuid.chars().take(8).collect();
+    if short.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix} {short}")
+    }
+}
+
+/// 读取图片宽高（WebP / PNG / JPEG），只解析文件头，不依赖第三方库。
+fn image_dimensions(data: &[u8], mime: &str) -> (Option<i64>, Option<i64>) {
+    match mime {
+        "image/png" => png_dimensions(data),
+        "image/jpeg" => jpeg_dimensions(data),
+        "image/webp" => webp_dimensions(data),
+        _ => (None, None),
+    }
+}
+
+fn png_dimensions(data: &[u8]) -> (Option<i64>, Option<i64>) {
+    // PNG: 8 字节签名 + IHDR 块（长度 4 + "IHDR" 4 + 宽 4 + 高 4）
+    if data.len() < 24 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
+        return (None, None);
+    }
+    let width = u32::from_be_bytes([data[16], data[17], data[18], data[19]]) as i64;
+    let height = u32::from_be_bytes([data[20], data[21], data[22], data[23]]) as i64;
+    (Some(width), Some(height))
+}
+
+fn jpeg_dimensions(data: &[u8]) -> (Option<i64>, Option<i64>) {
+    // JPEG: 逐段扫描 SOF0/SOF1/SOF2 等（0xFFC0..=0xFFCF，排除 C4/C8/CC）。
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return (None, None);
+    }
+    let mut i = 2usize;
+    while i + 9 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = data[i + 1];
+        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            i += 2;
+            continue;
+        }
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if i + 3 >= data.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        if seg_len < 2 {
+            break;
+        }
+        let is_sof = (0xC0..=0xCF).contains(&marker)
+            && marker != 0xC4
+            && marker != 0xC8
+            && marker != 0xCC;
+        if is_sof {
+            if i + 8 < data.len() {
+                let height = u16::from_be_bytes([data[i + 5], data[i + 6]]) as i64;
+                let width = u16::from_be_bytes([data[i + 7], data[i + 8]]) as i64;
+                return (Some(width), Some(height));
+            }
+            break;
+        }
+        i += 2 + seg_len;
+    }
+    (None, None)
+}
+
+fn webp_dimensions(data: &[u8]) -> (Option<i64>, Option<i64>) {
+    // WebP: RIFF <size> WEBP，然后 VP8 / VP8L / VP8X 块。
+    if data.len() < 30 || &data[..4] != b"RIFF" || &data[8..12] != b"WEBP" {
+        return (None, None);
+    }
+    let chunk = &data[12..16];
+    match chunk {
+        b"VP8X" => {
+            // VP8X: 4 字节 chunk 头 + 4 字节标志 + 3 字节宽-1 + 3 字节高-1（小端 24 位）
+            if data.len() < 30 {
+                return (None, None);
+            }
+            let w = (data[24] as i64) | ((data[25] as i64) << 8) | ((data[26] as i64) << 16);
+            let h = (data[27] as i64) | ((data[28] as i64) << 8) | ((data[29] as i64) << 16);
+            (Some(w + 1), Some(h + 1))
+        }
+        b"VP8 " => {
+            // VP8 关键帧：chunk 头 8 字节 + 帧标签 3 字节 + 起始码 3 字节(9D 01 2A) + 宽 2 + 高 2（小端 14 位）
+            if data.len() < 30 {
+                return (None, None);
+            }
+            let w = u16::from_le_bytes([data[26], data[27]]) as i64 & 0x3FFF;
+            let h = u16::from_le_bytes([data[28], data[29]]) as i64 & 0x3FFF;
+            (Some(w), Some(h))
+        }
+        b"VP8L" => {
+            // VP8L: chunk 头 8 字节 + 签名 0x2F + 14 位宽-1 + 14 位高-1
+            if data.len() < 25 || data[20] != 0x2F {
+                return (None, None);
+            }
+            let bits = u32::from_le_bytes([data[21], data[22], data[23], data[24]]);
+            let w = (bits & 0x3FFF) as i64 + 1;
+            let h = ((bits >> 14) & 0x3FFF) as i64 + 1;
+            (Some(w), Some(h))
+        }
+        _ => (None, None),
+    }
 }
 
 /// 解析 ZIP 容器：嘉立创 `.epro2` / `.epro` / `.eprj3` 或内嵌工作簿。
@@ -796,7 +1050,75 @@ pub fn parse_zip(
         texts.push(decode_text(&data));
     }
     let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
-    let parsed = parse_jlc_streams(&refs)?;
+    let mut parsed = parse_jlc_streams(&refs)?;
+
+    // 图片资产：IMAGE/<docUuid>.webp（嘉立创专业版保存工程时生成），映射为原理图/PCB 预览。
+    // 文档标题来自记录流中的 DOCHEAD + META.title；缺失时按 docType 回退命名。
+    let image_entries: Vec<(usize, String)> = entries
+        .iter()
+        .filter(|(_, name)| {
+            let lower = name.to_lowercase();
+            lower.starts_with("image/") && !lower.ends_with('/')
+        })
+        .cloned()
+        .collect();
+    if !image_entries.is_empty() {
+        let mut doc_titles: HashMap<String, (String, String)> = HashMap::new();
+        for text in &texts {
+            collect_doc_titles(text, &mut doc_titles);
+        }
+        let mut assets: Vec<ExtractedAsset> = Vec::new();
+        let mut total_bytes: usize = 0;
+        for (index, name) in &image_entries {
+            if assets.len() >= MAX_ASSET_COUNT {
+                break;
+            }
+            let Some(mime) = image_mime_from_name(name) else {
+                continue;
+            };
+            let file_name = name.rsplit('/').next().unwrap_or(name);
+            let stem = file_name
+                .rsplit_once('.')
+                .map(|(s, _)| s)
+                .unwrap_or(file_name);
+            let doc_uuid = stem.to_lowercase();
+            let data = match read_zip_entry(&mut archive, *index, &mut budget) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            if data.is_empty() || data.len() > MAX_ASSET_BYTES {
+                continue;
+            }
+            if total_bytes + data.len() > MAX_ASSETS_TOTAL_BYTES {
+                break;
+            }
+            total_bytes += data.len();
+            let (kind, name_label) = match doc_titles.get(&doc_uuid) {
+                Some((doc_type, title)) => {
+                    let kind = asset_kind_for_doc_type(doc_type);
+                    let label = if title.trim().is_empty() {
+                        default_asset_name(&kind, &doc_uuid)
+                    } else {
+                        title.trim().to_string()
+                    };
+                    (kind, label)
+                }
+                None => ("other".to_string(), default_asset_name("other", &doc_uuid)),
+            };
+            let (width, height) = image_dimensions(&data, &mime);
+            assets.push(ExtractedAsset {
+                key: file_name.to_string(),
+                kind,
+                name: name_label,
+                doc_uuid,
+                mime,
+                width,
+                height,
+                data,
+            });
+        }
+        parsed.assets = assets;
+    }
 
     let detected_format = if !ext_format.is_empty() {
         ext_format.to_string()

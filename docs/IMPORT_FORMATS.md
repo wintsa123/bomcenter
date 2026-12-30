@@ -103,6 +103,13 @@
 5. 规格属性：合并属性中除内部键外的所有键值进入 `attributes`（按规范 key 去重、保留首个非空）。**忽略的内部键**包括：Designator、Value、Footprint、FootprintName、Symbol、SymbolName、Name、Device、Unique ID、Add into BOM、Convert to PCB、PCB Layer、Reuse Block、Group ID、Channel ID、3D Model*、Supplier、Supplier Part、Supplier Footprint、Manufacturer、Manufacturer Part、LCSC Part Name、JLCPCB Part Class、Datasheet、Description、Footprints、Devices、Footprint Verification。空值、`-`、`N/A` 跳过。
 6. 同型号合并：候选身份键优先 `supplier_part`（`lcsc:<C号>`），其次 `mpn+package`，其次 `value+package+manufacturer`；同组 BOM 行的位号合并、数量=位号个数（多位号行相加）、属性取首个非空、描述/分类取首个非空。
 7. 统计：`row_count`=合并前器件数；`groups`=合并后 BOM 行数；`designator_count`=唯一位号数；`total_qty`=数量合计。`items` 最多 200 行，其余只计入统计。
+8. **图片资产（0.2.0）**：扫描 ZIP 中的 `IMAGE/<docUuid>.<ext>`（`webp`/`png`/`jpg`/`jpeg`）条目；用记录流的 `DOCHEAD`（`docType` + `uuid`）与紧随其后的 `META.title` 建立 `uuid → (docType, title)` 映射：
+   - `SCH_PAGE`、`SCH` → `kind=schematic`；`PCB` → `kind=pcb`；`PANEL` → `kind=panel`；其它 → `kind=other`；
+   - `name` 取 `META.title`，缺失时回退为 `原理图 <uuid 前 8 位>` / `PCB <uuid 前 8 位>` / `图片 <uuid 前 8 位>`；
+   - 图片尺寸由文件头解析（PNG IHDR、JPEG SOF、WebP VP8/VP8L/VP8X），解析失败则为 `null`；
+   - 限制：单张 ≤ 2MB、合计 ≤ 12MB、最多 30 张，超限的图片**跳过**（不报错、不影响 BOM 导入）；
+   - 图片字节暂存到 `<BOM_DATA_DIR>/staging/<token>.assets/<key>`，`PreviewResponse.assets` 返回元数据，`GET /api/import/preview-asset/{token}/{key}` 读取；`commit` 写入 `project_assets`（`create`/`replace` 全量写入、`replace` 先清空旧资产、`merge` 按 `doc_uuid` 覆盖同名否则追加），响应 `assets_saved` 为写入数量；提交成功后删除暂存 JSON 与资产目录。
+   - 没有 `IMAGE/` 条目的工程（旧 `.epro`、仅原理图未保存 PCB 的工程）不产生资产，导入照常成功。
 
 实测参考：真实嘉立创工程 `.epro2` 得到 36 个参与 BOM 的位号 / 26 组（R9 标记 `Add into BOM=no` 被跳过），可完整带出 `耐压 50V`、`容差 ±10%`、`温度系数 X5R` 等属性；同工程导出的 BOM CSV 为 27 行 / 37 位号（含不装的 R9）。
 
@@ -151,6 +158,7 @@
 - 复用已有物料时只补齐空字段、只添加缺失属性（已有属性值冲突 → `ATTR_CONFLICT`，保留库中值）；更新了内容才计 `parts_updated`。
 - 工程内同物料合并：位号并集（自然排序）、数量相加、备注非空去重后以 `；` 拼接、装配/确认状态保留首个非空值（冲突 → `LINE_FIELD_CONFLICT`）。
 - 三种提交模式：`create` / `replace` / `merge`（见 API 文档）。`replace` 与 `merge` 不改目标工程名；`description` 仅在非空时更新。
+- 0.2.0：`create` 可带 `as_draft=true` 新建为草稿工程（`status=draft`，不占用库存）；`replace`/`merge` 保持目标工程原状态；目标工程已装配扣减库存时 `replace`/`merge` 返回 `409 PROJECT_CONSUMED`（需先在网页端撤销扣减）。
 
 ## 6. 限制与安全
 
@@ -161,6 +169,7 @@
 | 记录流行数 | 200,000 行（`TOO_MANY_LINES`） |
 | ZIP | 条目 ≤ 500、解压总字节 ≤ 200MB；不落盘解压 |
 | 导入暂存 | `<BOM_DATA_DIR>/staging/<token>.json`，默认 24 小时过期（`BOM_STAGING_TTL_SECS`）；提交成功后立即删除 |
+| 导入暂存资产 | `<BOM_DATA_DIR>/staging/<token>.assets/`，随 token 一起过期/删除；单张 ≤ 2MB、合计 ≤ 12MB、最多 30 张，超限跳过 |
 | token | 必须是合法 UUID；不存在/过期 → `TOKEN_EXPIRED`，非法格式 → `INVALID_TOKEN`（不接受路径字符） |
 
 ## 7. 典型流程
@@ -169,3 +178,4 @@
 2. 需要调整：`POST /api/import/preview`（JSON，带 token）切换 `sheet`/`header_row`/`mapping`/`attribute_columns`。
 3. `POST /api/import/commit` → 得到 `project_id` 与统计。
 4. 前端跳转工程详情，物料库立即可按新属性筛选。
+5. 嘉立创工程：工程详情页直接显示提取到的原理图页 / PCB 预览图，点击可全屏查看；导入向导第 2 步可看到缩略图并选择「导入为草稿」。

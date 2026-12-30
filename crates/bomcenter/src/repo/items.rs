@@ -272,6 +272,7 @@ pub async fn add_item(
 ) -> Result<BomItem, AppError> {
     let mut tx = pool.begin().await?;
     projects::ensure_project_exists(&mut tx, project_id).await?;
+    projects::ensure_not_consumed(&mut tx, project_id).await?;
 
     // part_id 或 new_part 二选一
     let part_id = match (&input.part_id, &input.new_part) {
@@ -339,6 +340,7 @@ pub async fn patch_item(
 ) -> Result<BomItem, AppError> {
     let mut tx = pool.begin().await?;
     projects::ensure_project_exists(&mut tx, project_id).await?;
+    projects::ensure_not_consumed(&mut tx, project_id).await?;
     let current = load_item_row_for_project(&mut tx, project_id, item_id)
         .await?
         .ok_or_else(|| item_not_found(item_id))?;
@@ -484,6 +486,7 @@ pub async fn patch_item(
 pub async fn delete_item(pool: &SqlitePool, project_id: i64, item_id: i64) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     projects::ensure_project_exists(&mut tx, project_id).await?;
+    projects::ensure_not_consumed(&mut tx, project_id).await?;
     let row = load_item_row_for_project(&mut tx, project_id, item_id)
         .await?
         .ok_or_else(|| item_not_found(item_id))?;

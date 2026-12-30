@@ -4,7 +4,7 @@
 
 - 后端：Rust（axum + SQLx + SQLite），单二进制，内嵌迁移脚本
 - 前端：React + TypeScript + Ant Design + Vite，构建产物由后端直接托管
-- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`，或直接拉取 Docker Hub 镜像 `wintsa/bomcenter:0.1.0`），数据落在单个命名卷里
+- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`，或直接拉取 Docker Hub 镜像 `wintsa/bomcenter:0.2.0`），数据落在单个命名卷里
 
 ---
 
@@ -12,12 +12,16 @@
 
 | 模块 | 能力 |
 | --- | --- |
-| 物料库 | 物料的增删改查；按关键词、分类、厂商、封装、所属工程、已用/未用、电气属性组合筛选与分页排序；查看物料的属性值和完整使用情况 |
+| 物料库 | **卡片式网格**（无左侧栏/表格）：每张卡片显示分类、库存徽章（现有 / 已占用 / 可用）、规格、封装、品牌、MPN、立创料号、属性 chips 与所属**工程 tag**；按关键词、分类、厂商、封装、所属工程、库存状态、已用/未用、电气属性组合筛选与分页排序 |
+| 库存与装配扣减 | 每颗物料有「现有库存」，工程 BOM 可一键**装配扣减**（库存不足可强制扣成负数，或整单拒绝）、可**撤销**；库存调整与扣减全部写流水；物料卡片/工程列表实时显示 现有 / 已占用 / 可用 与缺料数 |
 | 分类与属性 | 13 个内置分类（可改名、可增删、可调顺序）；8 个内置属性（可改名、改单位、改数据类型、开关可筛选）；自定义属性 |
 | 特殊属性筛选 | 对数值型属性（耐压、容差、功率、阻抗……）做 `eq/ne/contains/gte/lte/in/exists` 等筛选（见 [docs/API.md](docs/API.md)） |
-| 工程 BOM | 多个工程，每个工程一份 BOM；支持手工新建工程与手工加行（选已有物料或当场新建物料）、改位号/数量/备注/装配状态/确认状态、换料、删除行、合并同物料行 |
-| 使用关系 | 每颗物料反查被哪些工程使用、用量合计与位号；工程列表统计物料种类、总数量、分类数 |
-| 导入 | CSV / Excel 上传 → 选工作表与表头行 → 列映射 → 预览校验 → 提交；嘉立创工程文件（`.epro2` 等）自动解析；三种导入模式（新建工程 / 覆盖已有工程 / 合并到已有工程） |
+| 工程 BOM | 多个工程，每个工程一份 BOM；支持**草稿工程**（不占用库存，可随时转正式）与正式工程；手工新建工程与手工加行（选已有物料或当场新建物料）、改位号/数量/备注/装配状态/确认状态、换料、删除行、合并同物料行；已扣减工程 BOM 自动锁定 |
+| 使用关系 | 每颗物料反查被哪些工程使用、用量合计与位号、工程状态（草稿/已扣减）；工程列表统计物料种类、总数量、分类数、缺料行数与图片资产数 |
+| 导入 | CSV / Excel 上传 → 选工作表与表头行 → 列映射 → 预览校验 → 提交；嘉立创工程文件（`.epro2` 等）自动解析并**提取原理图页 / PCB 预览图**；三种导入模式（新建工程 / 覆盖已有工程 / 合并到已有工程），可「导入为草稿」 |
+| 原理图 / PCB 预览 | 导入的嘉立创工程包内 `IMAGE/` 图片随工程保存；导入向导可看缩略图，工程详情页可看缩略图条并全屏查看 |
+| 设置 | 「设置」页：站点名称、**MCP 接入**（开关、令牌轮换、客户端配置 JSON / Prompt / curl 样例、工具清单）、库存规则说明、分类与属性管理 |
+| MCP（给 AI 用） | 内置 Streamable-HTTP MCP 服务端（`POST /mcp`），9 个工具：库存总览、搜索物料、物料详情、找替代料、列工程、看工程 BOM、校验新 BOM、保存草稿工程、使用指南；AI 可据此基于现有库存设计新板/列 BOM，避免重复采购。详见 [docs/MCP.md](docs/MCP.md) |
 | 导出 | 任意工程导出 UTF-8 BOM 的 CSV（可在 Excel 中直接打开），按当前 BOM 行顺序 |
 | 集成 | 全部能力通过 `/api/*` JSON 接口提供，方便脚本或其它系统对接 |
 
@@ -31,8 +35,8 @@
 
 镜像已公开发布到 Docker Hub：[wintsa/bomcenter](https://hub.docker.com/r/wintsa/bomcenter)
 
-- `wintsa/bomcenter:0.1.0`：固定版本（与本文档、离线包一致）
-- `wintsa/bomcenter:latest`：最新版本（当前等同 `0.1.0`）
+- `wintsa/bomcenter:0.2.0`：固定版本（与本文档、离线包一致）
+- `wintsa/bomcenter:latest`：最新版本（当前等同 `0.2.0`）
 
 在仓库根目录执行：
 
@@ -44,9 +48,9 @@ Compose 会自动拉取镜像并启动，端口、数据卷与本地构建方式
 也可以只拉取镜像后手动运行：
 
 ```bash
-docker pull wintsa/bomcenter:0.1.0
+docker pull wintsa/bomcenter:0.2.0
 docker run -d --name bomcenter -p 18086:8080 -v bomcenter-data:/data \
-  --restart unless-stopped wintsa/bomcenter:0.1.0
+  --restart unless-stopped wintsa/bomcenter:0.2.0
 ```
 
 ### 方式二：本地构建
@@ -59,7 +63,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 - 第一次构建会拉取 `node:22-bookworm-slim`、`rust:bookworm`、`debian:bookworm-slim` 并下载 npm 依赖与 Rust crates，需要几分钟；之后改代码重建会复用缓存层。
 - 构建完成后浏览器访问：`http://<NAS IP>:18086/`（本机访问 `http://127.0.0.1:18086/`）。
-- 容器名为 `bomcenter`，镜像为 `bomcenter:0.1.0`，数据卷为 `bomcenter_bomcenter-data`（挂载到容器内 `/data`）。
+- 容器名为 `bomcenter`，镜像为 `bomcenter:0.2.0`，数据卷为 `bomcenter_bomcenter-data`（挂载到容器内 `/data`）。
 
 常用命令：
 
@@ -108,7 +112,7 @@ docker compose -f docker/docker-compose.yml config | grep -A2 'bomcenter-data'
 docker compose -f docker/docker-compose.yml stop bomcenter
 docker run --rm --entrypoint tar \
   -v bomcenter_bomcenter-data:/data \
-  bomcenter:0.1.0 czf - -C /data . > bomcenter-backup-$(date +%F).tgz
+  bomcenter:0.2.0 czf - -C /data . > bomcenter-backup-$(date +%F).tgz
 docker compose -f docker/docker-compose.yml start bomcenter
 ```
 
@@ -118,7 +122,7 @@ docker compose -f docker/docker-compose.yml start bomcenter
 docker compose -f docker/docker-compose.yml stop bomcenter
 docker run --rm -i --entrypoint sh \
   -v bomcenter_bomcenter-data:/data \
-  bomcenter:0.1.0 -c 'rm -rf /data/* && tar xzf - -C /data --no-same-owner' \
+  bomcenter:0.2.0 -c 'rm -rf /data/* && tar xzf - -C /data --no-same-owner' \
   < bomcenter-backup-YYYY-MM-DD.tgz
 docker compose -f docker/docker-compose.yml start bomcenter
 ```
@@ -135,7 +139,7 @@ docker compose -f docker/docker-compose.yml start bomcenter
 scripts/build-docker.sh
 ```
 
-脚本读取仓库根目录的 `VERSION`（当前 `0.1.0`），依次：
+脚本读取仓库根目录的 `VERSION`（当前 `0.2.0`），依次：
 
 1. `docker build -f docker/Dockerfile -t bomcenter:<VERSION> .`
 2. 把 `docker/docker-compose.deploy.yml` 复制成 `dist/docker-compose.yml`，并把 `image:` 固定为 `bomcenter:<VERSION>`
@@ -149,15 +153,15 @@ scripts/build-docker.sh
 
 | 文件 | 说明 |
 | --- | --- |
-| `bomcenter-0.1.0-image.tar.gz` | 离线镜像 |
+| `bomcenter-0.2.0-image.tar.gz` | 离线镜像 |
 | `docker-compose.yml` | 纯部署用 Compose（无 `build`，端口 18086、卷、环境变量与开发版一致） |
 | `README-Docker.md` | 离线部署速查 |
-| `bomcenter-0.1.0-image.tar.gz.sha256` | 校验和 |
+| `bomcenter-0.2.0-image.tar.gz.sha256` | 校验和 |
 
 把 `dist/` 拷到目标机后：
 
 ```bash
-docker load -i bomcenter-0.1.0-image.tar.gz
+docker load -i bomcenter-0.2.0-image.tar.gz
 docker compose -f docker-compose.yml up -d
 ```
 
@@ -166,7 +170,7 @@ docker compose -f docker-compose.yml up -d
 目标机要在线部署纯镜像（不从源码构建）也可以直接使用仓库里的 `docker/docker-compose.deploy.yml`：
 
 ```bash
-docker load -i bomcenter-0.1.0-image.tar.gz
+docker load -i bomcenter-0.2.0-image.tar.gz
 docker compose -f docker/docker-compose.deploy.yml up -d
 ```
 
@@ -181,7 +185,7 @@ docker compose -f docker/docker-compose.deploy.yml up -d
 | `BOM_MAX_UPLOAD_MB` | `32` | 单次上传文件大小上限（MB），非正数或非法值回退默认值 |
 | `BOM_STAGING_TTL_SECS` | `86400` | 导入暂存文件保留秒数（24 小时），非法值回退默认值 |
 | `BOM_BASE_PATH` | 空 | 部署在子路径时的网关前缀（如 `/app/bomcenter`），Docker 默认留空 |
-| `BOM_VERSION` | 编译时的 crate 版本（`0.1.0`） | `/api/health` 返回的 `version` 字段 |
+| `BOM_VERSION` | 编译时的 crate 版本（`0.2.0`） | `/api/health` 返回的 `version` 字段 |
 | `BOM_SOCKET` | 未设置 | 设置后改为只监听 Unix Socket（供网关转发）；Docker 不使用 |
 | `TZ` | `Asia/Shanghai`（Compose 中设置） | 仅影响日志时间等本地时间显示，镜像内已装 `tzdata` |
 
@@ -189,7 +193,7 @@ Compose 文件里已写入 `BOM_BIND=0.0.0.0:8080`、`BOM_DATA_DIR=/data`、`BOM
 
 ### 健康检查
 
-- `GET /api/health` 返回 `{"status":"ok","version":"0.1.0","time":"<RFC3339>"}`。
+- `GET /api/health` 返回 `{"status":"ok","version":"0.2.0","time":"<RFC3339>"}`。
 - 镜像内置 `HEALTHCHECK`：每 30 秒 `curl -fsS http://127.0.0.1:8080/api/health`，超时 5 秒，启动宽限 10 秒，连续 3 次失败标记 unhealthy。
 - `docker compose -f docker/docker-compose.yml ps` 的 STATUS 列会显示 `healthy`；注意健康检查访问的是容器内 8080，改映射端口不影响它。
 
@@ -220,7 +224,7 @@ docker compose -f docker/docker-compose.yml down
 docker compose -f docker/docker-compose.yml down -v
 
 # 删除镜像
-docker image rm bomcenter:0.1.0
+docker image rm bomcenter:0.2.0
 ```
 
 ### Dockerfile 构建参数
@@ -261,6 +265,24 @@ docker image rm bomcenter:0.1.0
 - **不支持 `.eprj2` / `.eprj`（SQLite 格式）**：请先在嘉立创 EDA 中导出为 `.epro2` 再上传。
 - 无需列映射：器件（DEVICE）与原理图页上的位号（SCH_PAGE 的 COMPONENT）会自动合并成 BOM 行；器件自带 `Description`/`tags` 中的属性会自动抽取为物料属性；分类按标签和位号自动归类。解析结果同样可以预览，再选择新建/覆盖/合并工程。
 
+### 设置
+
+顶部导航 **「设置」** 页包含 5 个标签：
+
+- **常规**：站点名称（显示在顶栏与浏览器标题）、当前版本、MCP 开关状态；
+- **MCP 接入**：MCP 开关、访问令牌（生成/轮换/复制）、端点地址、客户端 `mcpServers` JSON、Prompt 模板、curl / JSON-RPC 示例与工具清单，均可一键复制；
+- **库存规则**：现有库存 / 已占用 / 可用量的口径、草稿与扣减规则说明；
+- **分类** / **属性**：原「分类与属性」页的功能。
+
+### 库存与装配扣减
+
+- **现有库存**：物料卡片上的「库存」徽章与编辑弹窗里的「现有库存」字段（也可在物料详情抽屉里点「调整库存」写增减量并备注）；每次调整都会生成流水（`GET /api/parts/{id}/stock-movements` 可在抽屉里查看）。
+- **已占用**：所有**正式**（`active`）且**未扣减**工程的 BOM 用量合计；草稿工程不占用。
+- **可用量** = 现有库存 − 已占用，可为负（超占/缺料）。卡片徽章用颜色区分：有可用量（绿）/ 被占满或为负（橙/红）/ 库存为 0（灰）。
+- **装配扣减**：工程详情页点「装配扣减」，按 BOM 用量从现有库存扣除并写流水；库存不足时默认整单拒绝并列出缺口（可勾选「允许扣成负数」强制扣减）；成功后工程变为「已扣减」，BOM 锁定不可改，也不再占用库存。
+- **撤销扣减**：工程详情页点「撤销扣减」，按最近一次扣减批次恢复库存并解锁 BOM。
+- 删除已扣减的工程**不会**自动返还库存，请先撤销扣减。
+
 ### 分类与属性
 
 - 「分类与属性」页管理分类（名称、排序）和属性定义（名称、key、数据类型 text/number、单位、排序、是否可筛选）。
@@ -270,14 +292,24 @@ docker image rm bomcenter:0.1.0
 
 ### 物料库与 BOM 编辑
 
-- **物料库**：筛选、分页浏览；点开某颗物料可查看属性、编辑所有字段及属性值（属性值留空表示删除该属性），并可看到「使用于」的工程与位号列表。
+- **物料库**：顶部工具条（搜索、分类横向标签、品牌/封装/所属工程/库存状态/使用状态筛选、属性筛选、排序、每页条数）＋ 统计区（物料总数、库存充足、总库存、缺料物料、草稿工程）＋ **卡片网格**。卡片显示分类标签、库存徽章、规格、描述、封装/品牌/MPN/立创料号、属性 chips、所属工程 tag（点击可跳到工程，带草稿/已扣减状态）以及现有/已占用/可用三个数；右上角菜单可调整库存、编辑、删除。点开卡片（或详情按钮）可查看属性、编辑所有字段及属性值、库存流水与「使用于」的工程与位号列表。
 - **工程 BOM**：工程列表 → 进入工程详情。可改工程名/描述，新增 BOM 行（选已有物料，或直接填写新物料字段），修改位号、数量、备注、装配状态、确认状态，支持给行换料或直接新建物料，删除行。位号输入支持 `C1,C2`、`C1 C2`、`C1-C3`、`R1~R5` 等写法，保存时自动展开、去重、自然排序（`C1,C2,C10`）。
 - **导出 CSV**：工程详情页可将当前 BOM 导出为 UTF-8（带 BOM）CSV，列顺序固定，可在 Excel/WPS 中直接打开。
-- **筛选**：物料库顶部可按关键词、分类、厂商、封装、所属工程、已用/未用，以及每个可筛选属性进行筛选（数值属性支持比较与区间）；左侧分类树和统计卡片随筛选联动更新（`/api/facets`）。
+- **筛选**：物料库顶部可按关键词、分类（横向标签）、厂商、封装、所属工程、库存状态（有可用 / 被占满 / 缺货 / 超占）、已用/未用，以及每个可筛选属性进行筛选（数值属性支持比较与区间）；统计区随全库数据联动更新（`/api/facets`）。
+
+### 原理图与 PCB 预览
+
+- 导入嘉立创 `.epro2` 工程时，包内的 `IMAGE/<docUuid>.webp`（原理图页、PCB 预览图）会被自动提取并随工程保存；导入向导第 2 步显示缩略图，第 3 步显示保存的图片数。
+- 工程详情页顶部显示「原理图 / PCB 预览」缩略图条，点击可全屏查看（支持左右切换、放大、下载）；没有图片的工程（CSV/Excel、旧 `.epro`）不显示该区域。
+- 图片限制：单张 ≤ 2MB、合计 ≤ 12MB、最多 30 张，超限跳过；支持 `webp`/`png`/`jpg`/`jpeg`。
+
+### 给 AI 用的 MCP 接口
+
+在「设置 → MCP 接入」里打开服务并生成令牌后，外部 AI（Claude Desktop、Cursor、Codex 等）即可通过 `POST http://<站点>/mcp` 使用 9 个工具查询库存、校验新 BOM、找替代料，并把新 BOM 保存为草稿工程（不扣库存、不创建新物料）。客户端配置样例、Prompt 模板、工具参数与返回结构见 [docs/MCP.md](docs/MCP.md)。
 
 ### 筛选参数速查
 
-`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`attr`、`sort`、`order`、`page`、`page_size`。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
+`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`stock`（`in`/`low`/`out`/`over`）、`in_stock`、`attr`、`sort`（含 `available`/`stock`/`reserved`）、`order`、`page`、`page_size`。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
 
 ---
 
@@ -294,6 +326,7 @@ HTTP API 每个端点的请求/响应/错误码与示例见 [docs/API.md](docs/A
 ## 安全说明
 
 - **无内置账号，Docker 版默认不做鉴权**：所有能访问 `18086` 端口的人都能读写全部数据（含删除工程和物料）。请只部署在可信内网，并按需限制来源 IP。
+- **MCP 令牌等同站点写权限**（可保存草稿工程），请勿泄露；怀疑泄露时在「设置 → MCP 接入」轮换令牌，不用时关闭 MCP 开关。
 - **公网暴露前**必须放在带认证的反向代理（如 Nginx Basic Auth / Authelia / 企业 SSO 网关）之后，并启用 HTTPS；建议保持容器端口只映射到内网地址或本机（如 `127.0.0.1:18086:8080`）再由反代转发。
 - 上传大小默认限制 32 MB（`BOM_MAX_UPLOAD_MB`），单次只能上传一个文件；zip 解析有防 zip-bomb 的大小/条目限制（见 [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md#限制与安全)）。文件类型按扩展名与内容（zip 魔数、文本探测）校验，暂存文件按 `BOM_STAGING_TTL_SECS` 过期清理。
 - 服务以非 root 用户 `bomcenter`（UID/GID 10001）运行在容器内；请勿随意加 `privileged` 或挂载宿主 `/`。
@@ -306,17 +339,19 @@ HTTP API 每个端点的请求/响应/错误码与示例见 [docs/API.md](docs/A
 
 ```
 bomcenter/
-├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.1.0）
+├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.2.0）
 ├── crates/bomcenter/
 │   ├── Cargo.toml
-│   ├── migrations/0001_init.sql        # 数据库结构（启动时自动迁移）
-│   ├── src/                            # api_types / config / db / domain / import / repo / routes / static_files ...
+│   ├── migrations/0001_init.sql        # 基础表结构（启动时自动迁移）
+│   ├── migrations/0002_stock_mcp_assets.sql  # 0.2.0：库存流水、工程状态、设置、工程图片资产
+│   ├── src/                            # api_types / config / db / domain / import / mcp / repo / routes / static_files ...
 │   └── tests/                          # 集成测试
 ├── web/                                # React 前端（Vite，构建到 web/dist）
 ├── docker/
 │   ├── Dockerfile                      # 多阶段构建：web -> server -> runtime
 │   ├── docker-compose.yml              # 开发/自建镜像（build + 端口 + 卷）
-│   └── docker-compose.deploy.yml       # 纯部署（无 build，供离线 docker load 后使用）
+│   ├── docker-compose.deploy.yml       # 纯部署（无 build，供离线 docker load 后使用）
+│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.2.0）
 ├── scripts/
 │   ├── build-web.sh                    # npm ci + npm run build
 │   ├── build-server.sh                 # cargo build --release --locked -p bomcenter
@@ -326,7 +361,8 @@ bomcenter/
 ├── docs/
 │   ├── API.md                          # HTTP API 参考
 │   ├── DATA_MODEL.md                   # 数据模型与领域规则
-│   └── IMPORT_FORMATS.md               # 导入格式与字段映射
+│   ├── IMPORT_FORMATS.md               # 导入格式与字段映射
+│   └── MCP.md                          # MCP 接口：工具、客户端配置、Prompt 模板
 ├── dist/                               # 打包产物（离线部署包，git 忽略）
 ├── .dockerignore
 └── README.md
@@ -392,6 +428,7 @@ scripts/build-docker.sh --no-save
 - [docs/API.md](docs/API.md) — HTTP API：端点、参数、请求/响应结构、错误码与 curl 示例
 - [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — SQLite 表结构、内置分类/属性、去重键、BOM 合并语义、读模型
 - [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md) — CSV / Excel / 嘉立创工程格式、字段映射、警告码与限制
+- [docs/MCP.md](docs/MCP.md) — MCP 接口：端点、鉴权、协议、9 个工具的参数与返回、客户端配置、Prompt 模板
 
 ## 许可证
 

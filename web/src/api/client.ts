@@ -96,6 +96,14 @@ export function apiPatch<T>(path: string, body: unknown): Promise<T> {
   });
 }
 
+export function apiPut<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 export function apiDelete<T = void>(path: string, params?: Record<string, unknown>): Promise<T> {
   return request<T>(`${path}${buildQuery(params)}`, { method: 'DELETE' });
 }
@@ -116,4 +124,19 @@ export function errorMessage(e: unknown): string {
 
 export function errorCode(e: unknown): string {
   return e instanceof ApiRequestError ? e.code : '';
+}
+
+/** 工程图片资产地址（图片字节，带正确 Content-Type）。 */
+export function projectAssetUrl(projectId: number, assetId: number): string {
+  return apiUrl(`projects/${projectId}/assets/${assetId}`);
+}
+
+/** 导入暂存阶段的图片资产地址（导入向导预览用）。 */
+export function previewAssetUrl(token: string, key: string): string {
+  return apiUrl(`import/preview-asset/${encodeURIComponent(token)}/${encodeURIComponent(key)}`);
+}
+
+/** MCP 端点绝对地址（与站点同源同前缀）。 */
+export function mcpEndpointUrl(): string {
+  return new URL('mcp', document.baseURI).toString();
 }

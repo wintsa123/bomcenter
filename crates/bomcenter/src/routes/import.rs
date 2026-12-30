@@ -8,9 +8,11 @@ use crate::error::AppError;
 use crate::import;
 use crate::state::AppState;
 use axum::body::to_bytes;
-use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
-use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
-use axum::routing::post;
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Request, State};
+use axum::http::header::{self, CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 
 /// 仅对导入路由放宽请求体上限（64MB）；实际上传大小仍按 `cfg.max_upload_bytes` 校验。
@@ -20,6 +22,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/import/preview", post(preview))
         .route("/import/commit", post(commit))
+        .route("/import/preview-asset/{token}/{key}", get(preview_asset))
         .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT))
 }
 
@@ -154,4 +157,51 @@ async fn commit(
     })?;
     let response = import::commit_import(&state, payload).await?;
     Ok(Json(response))
+}
+
+/// GET /api/import/preview-asset/{token}/{key}：返回导入暂存阶段的图片字节（导入向导预览用）。
+async fn preview_asset(
+    State(state): State<AppState>,
+    Path((token, key)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    if !crate::import::staging::is_valid_token(&token) {
+        return Err(AppError::bad_request(
+            "INVALID_TOKEN",
+            "无效的暂存 token，请重新上传文件",
+        ));
+    }
+    if !crate::import::staging::is_valid_asset_key(&key) {
+        return Err(AppError::bad_request("INVALID_ASSET_KEY", "无效的图片资产标识"));
+    }
+    let Some(data) = crate::import::staging::load_asset_blob(&state.cfg, &token, &key) else {
+        return Err(AppError::not_found_code(
+            "ASSET_NOT_FOUND",
+            "暂存图片不存在或已过期，请重新上传文件",
+        ));
+    };
+    let lower = key.to_lowercase();
+    let mime = if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else {
+        "application/octet-stream"
+    };
+    let mut resp = (StatusCode::OK, data).into_response();
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(mime),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=600"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(resp)
 }

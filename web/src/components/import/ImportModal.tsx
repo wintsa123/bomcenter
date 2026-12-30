@@ -89,6 +89,8 @@ export default function ImportModal({
   const [targetProjectId, setTargetProjectId] = useState<number | null>(null);
   const [projectName, setProjectName] = useState('');
   const [description, setDescription] = useState('');
+  // 仅新建模式有效：以草稿工程导入（不占用库存，可稍后转为正式）。
+  const [asDraft, setAsDraft] = useState(false);
   const [existingProjectId, setExistingProjectId] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -131,6 +133,7 @@ export default function ImportModal({
     setTargetProjectId(null);
     setProjectName('');
     setDescription('');
+    setAsDraft(false);
     setExistingProjectId(null);
     setSubmitError(null);
     setSubmitting(false);
@@ -381,6 +384,12 @@ export default function ImportModal({
     setDescription(value);
   };
 
+  const handleAsDraftChange = (value: boolean) => {
+    setAsDraft(value);
+    setSubmitError(null);
+    setExistingProjectId(null);
+  };
+
   /** 409 同名冲突后，一键切换到同一个已有工程的覆盖/合并模式。 */
   const handleUseExistingProject = (nextMode: 'replace' | 'merge') => {
     if (existingProjectId === null) return;
@@ -458,6 +467,9 @@ export default function ImportModal({
       mode,
       target_project_id: mode === 'create' ? null : targetProjectId,
     };
+    if (mode === 'create') {
+      body.as_draft = asDraft;
+    }
 
     if (preview.kind === 'table') {
       body.sheet = sheet ?? preview.sheet ?? null;
@@ -526,6 +538,8 @@ export default function ImportModal({
     },
     targetProjectId,
     onTargetProjectIdChange: handleTargetProjectIdChange,
+    asDraft,
+    onAsDraftChange: handleAsDraftChange,
     existingProjectId,
     onUseExistingProject: handleUseExistingProject,
     submitError,

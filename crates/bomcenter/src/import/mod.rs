@@ -12,7 +12,9 @@ pub mod table;
 
 pub use commit::commit_import;
 
-use crate::api_types::{ColumnMapping, ImportWarning, PreviewJsonRequest, PreviewResponse};
+use crate::api_types::{
+    ColumnMapping, ImportWarning, PreviewAsset, PreviewJsonRequest, PreviewResponse,
+};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::import::staging::{StagedData, TableData};
@@ -105,14 +107,19 @@ fn jlc_from_zip(
             parsed,
             detected_format,
             suggested_project_name,
-        } => Ok(StagedData::jlc(
-            &detected_format,
-            original_name.to_string(),
-            suggested_project_name,
-            parsed.items,
-            parsed.warnings,
-            parsed.stats,
-        )),
+        } => {
+            let assets = staging::staged_assets_from(&parsed.assets);
+            let mut staged = StagedData::jlc(
+                &detected_format,
+                original_name.to_string(),
+                suggested_project_name,
+                parsed.items,
+                parsed.warnings,
+                parsed.stats,
+            );
+            staged.assets = assets;
+            Ok(staged)
+        }
         jlc::ZipOutcome::Table(table) => Ok(StagedData::table(
             "xlsx",
             original_name.to_string(),
@@ -330,7 +337,26 @@ fn build_table_response(
         warnings: analyzed.warnings,
         stats: analyzed.stats,
         suggested_project_name: staged.suggested_project_name.clone(),
+        assets: preview_assets_from(staged),
     })
+}
+
+/// 暂存资产元数据 → 预览响应（图片字节走 `/api/import/preview-asset/{token}/{key}`）。
+fn preview_assets_from(staged: &StagedData) -> Vec<PreviewAsset> {
+    staged
+        .assets
+        .iter()
+        .map(|a| PreviewAsset {
+            key: a.key.clone(),
+            kind: a.kind.clone(),
+            name: a.name.clone(),
+            doc_uuid: a.doc_uuid.clone(),
+            mime: a.mime.clone(),
+            width: a.width,
+            height: a.height,
+            byte_size: a.byte_size,
+        })
+        .collect()
 }
 
 fn build_jlc_response(token: &str, staged: &StagedData) -> PreviewResponse {
@@ -357,6 +383,7 @@ fn build_jlc_response(token: &str, staged: &StagedData) -> PreviewResponse {
         warnings: staged.jlc_warnings.clone(),
         stats: staged.jlc_stats.clone().unwrap_or_default(),
         suggested_project_name: staged.suggested_project_name.clone(),
+        assets: preview_assets_from(staged),
     }
 }
 
@@ -375,6 +402,17 @@ pub fn preview_from_upload_bytes(
     let response = build_preview_response(&token, &staged, sheet, header_row, None, None)?;
     staging::cleanup_staging(cfg);
     staging::save_staged(cfg, &token, &staged)?;
+    // 图片资产字节另存到 `<token>.assets/`（失败不影响预览，只是预览图不可见）。
+    if !staged.assets.is_empty() {
+        // 重新解析一次以拿到图片字节：表格类没有资产，只有嘉立创 ZIP 会走到这里。
+        if let Ok(jlc::ZipOutcome::Jlc { parsed, .. }) =
+            jlc::parse_zip(bytes, &staged.detected_format, &staged.suggested_project_name)
+        {
+            for asset in &parsed.assets {
+                let _ = staging::save_asset_blob(cfg, &token, &asset.key, &asset.data);
+            }
+        }
+    }
     Ok(response)
 }
 

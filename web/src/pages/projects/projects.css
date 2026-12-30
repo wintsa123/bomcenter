@@ -27,12 +27,16 @@
   gap: 8px;
 }
 .project-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
   color: #0f172a;
   font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
   text-decoration: none;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .project-card-name:hover {
   color: #2563eb;
@@ -40,6 +44,18 @@
 .project-source-tag {
   flex: 0 0 auto;
   margin-inline-end: 0;
+}
+.project-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.project-card-tags .ant-tag {
+  margin-inline-end: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .project-card-desc {
   display: -webkit-box;
@@ -94,12 +110,25 @@
   gap: 8px;
   margin-top: auto;
 }
+.project-card-times {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
 .project-card-updated {
   color: #94a3b8;
   font-size: 12px;
 }
+.project-card-consumed {
+  color: #15803d;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: help;
+}
 .project-card-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   margin-left: auto;
@@ -152,12 +181,27 @@
 .project-head-title-row .page-title.clickable:hover {
   color: #2563eb;
 }
+.project-head-title-row .page-title.project-head-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .project-head-desc {
   margin-top: 4px;
   color: #475569;
   font-size: 13px;
   line-height: 20px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* ---------- 状态 / 库存提示 ---------- */
+.project-alert {
+  margin-bottom: 12px;
+}
+.project-alert .ant-alert-description {
   overflow-wrap: anywhere;
 }
 .bom-stats {
@@ -190,6 +234,14 @@
 }
 .bom-stat.is-filtered b {
   color: #1d4ed8;
+}
+.bom-stat.is-shortage {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.bom-stat.is-shortage b {
+  color: #b91c1c;
 }
 .bom-filter-panel {
   margin-bottom: 12px;
@@ -291,11 +343,175 @@
 .bom-empty {
   padding: 32px 16px;
 }
+
+/* ---------- 原理图 / PCB 预览（AssetGallery） ---------- */
+.project-assets-panel {
+  margin-bottom: 12px;
+}
+.project-assets-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+}
+.project-assets-title {
+  color: #0f172a;
+  font-size: 15px;
+  font-weight: 600;
+}
+.project-assets-sub {
+  color: #94a3b8;
+  font-size: 12px;
+}
+.project-assets-empty {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px dashed #d8dee9;
+  border-radius: 10px;
+  background: #fbfcfe;
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.asset-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.asset-group {
+  min-width: 0;
+}
+.asset-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.asset-group-title {
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 600;
+}
+.asset-group-count {
+  color: #64748b;
+  font-size: 12px;
+}
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px;
+}
+.asset-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fff;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.asset-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+.asset-thumb {
+  background: #f8fafc;
+  border-bottom: 1px solid #eef2f7;
+}
+.asset-thumb .ant-image {
+  display: block;
+  width: 100%;
+}
+.asset-thumb .ant-image-img {
+  display: block;
+  width: 100%;
+  height: 150px;
+  object-fit: contain;
+  background: #f8fafc;
+  cursor: zoom-in;
+}
+.asset-thumb .ant-image-mask {
+  border-radius: 0;
+}
+.asset-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px 10px;
+}
+.asset-name {
+  overflow: hidden;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-sub {
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.asset-download {
+  align-self: flex-start;
+  color: #2563eb;
+  font-size: 12px;
+  line-height: 18px;
+  text-decoration: none;
+}
+.asset-download:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 装配扣减缺料弹窗 ---------- */
+.consume-shortage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.consume-shortage .ant-alert-description {
+  overflow-wrap: anywhere;
+}
+.consume-shortage-table .ant-table-cell {
+  font-size: 12px;
+}
+.consume-shortage-num {
+  color: #b91c1c;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.consume-shortage-hint {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 @media (max-width: 900px) {
   .project-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .bom-filter-count {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .asset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .asset-thumb .ant-image-img {
+    height: 112px;
+  }
+  .project-card-actions {
     margin-left: 0;
   }
 }

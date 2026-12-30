@@ -1,6 +1,6 @@
 // 物料与工程的展示辅助函数（纯函数，无副作用）。
 import dayjs from 'dayjs';
-import type { AttributeDef, AttributeValue, Part } from '../api/types';
+import type { AttributeDef, AttributeValue, Part, Usage } from '../api/types';
 
 /** 关键属性优先级（列表/明细中的属性 chips 按此顺序优先展示）。 */
 export const KEY_ATTRIBUTE_KEYS: readonly string[] = [
@@ -185,4 +185,128 @@ export function projectNamesFromDetails(details: unknown): string[] {
     }
   }
   return names;
+}
+
+// ---------------------------------------------------------------------------
+// 库存展示辅助（0.2.0）
+// ---------------------------------------------------------------------------
+
+/**
+ * 库存状态（决定卡片配色、徽章文案与库存条颜色）：
+ * - `ok`：可用量 > 0（绿色）；
+ * - `low`：现有 > 0 且可用量 = 0（被工程占满，橙色）；
+ * - `over`：现有 > 0 且可用量 < 0（超占用，红色）；
+ * - `out`：现有库存 <= 0（缺货，红色）。
+ * 与后端 `GET /api/parts?stock=in|low|out|over` 的语义保持一致。
+ */
+export type StockStatus = 'ok' | 'low' | 'over' | 'out';
+
+/** 根据现有库存与可用量判定库存状态。 */
+export function stockStatus(part: Pick<Part, 'stock_qty' | 'available_qty'>): StockStatus {
+  const stock = Number.isFinite(part.stock_qty) ? part.stock_qty : 0;
+  const available = Number.isFinite(part.available_qty) ? part.available_qty : 0;
+  if (available > 0) return 'ok';
+  if (stock <= 0) return 'out';
+  if (available < 0) return 'over';
+  return 'low';
+}
+
+/** 库存状态的中文说明（Tooltip / 抽屉副文案）。 */
+export function stockStatusLabel(status: StockStatus): string {
+  switch (status) {
+    case 'ok':
+      return '库存充足';
+    case 'low':
+      return '已被工程占满';
+    case 'over':
+      return '工程占用超过现有库存';
+    default:
+      return '缺货';
+  }
+}
+
+/** 卡片库存徽章文案：`可用 12` / `已占满` / `缺料 3` / `缺货`。 */
+export function stockBadgeText(part: Pick<Part, 'stock_qty' | 'available_qty'>): string {
+  const status = stockStatus(part);
+  const available = Math.abs(Number.isFinite(part.available_qty) ? part.available_qty : 0);
+  if (status === 'ok') return `可用 ${part.available_qty}`;
+  if (status === 'low') return '已占满';
+  if (status === 'over') return `缺料 ${available}`;
+  return '缺货';
+}
+
+/** 带符号的数量变化：`+3` / `−3` / `0`（用于库存流水）。 */
+export function formatSigned(value: number | null | undefined): string {
+  const n = Number(value ?? 0);
+  if (!Number.isFinite(n) || n === 0) return '0';
+  return n > 0 ? `+${n}` : `−${Math.abs(n)}`;
+}
+
+/** 库存流水类型中文标签：set 设置 / adjust 调整 / consume 装配扣减 / unconsume 撤销扣减。 */
+export function movementKindLabel(kind: string | null | undefined): string {
+  switch (kind) {
+    case 'set':
+      return '设置';
+    case 'adjust':
+      return '调整';
+    case 'consume':
+      return '装配扣减';
+    case 'unconsume':
+      return '撤销扣减';
+    default:
+      return kind ? kind : '调整';
+  }
+}
+
+/** 库存流水类型对应的 AntD Tag 预设色。 */
+export function movementKindColor(kind: string | null | undefined): string {
+  switch (kind) {
+    case 'set':
+      return 'blue';
+    case 'adjust':
+      return 'cyan';
+    case 'consume':
+      return 'orange';
+    case 'unconsume':
+      return 'green';
+    default:
+      return 'default';
+  }
+}
+
+/** 分类 Tag 预设色板：按分类名稳定映射，同名同色、跨刷新不变。 */
+const CATEGORY_TAG_COLORS: readonly string[] = [
+  'blue',
+  'cyan',
+  'geekblue',
+  'purple',
+  'magenta',
+  'green',
+  'lime',
+  'gold',
+  'orange',
+  'volcano',
+];
+
+/** 分类名 → 稳定的 AntD Tag 颜色。 */
+export function categoryTagColor(name: string | null | undefined): string {
+  const text = (name ?? '').trim();
+  if (!text) return 'default';
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+  }
+  return CATEGORY_TAG_COLORS[hash % CATEGORY_TAG_COLORS.length];
+}
+
+/**
+ * 使用情况的一句话摘要（卡片 Tooltip / 抽屉使用情况共用）：
+ * 用量、位号、草稿/已扣减标记。
+ */
+export function usageDetailText(item: Usage): string {
+  const parts = [`用量 ${item.qty}`];
+  if (item.designators) parts.push(`位号 ${item.designators}`);
+  if (item.project_status === 'draft') parts.push('草稿工程（不占用库存）');
+  if (item.consumed) parts.push('已扣减库存');
+  return parts.join(' · ');
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Col, Form, Input, Modal, Row, Select, Tooltip } from 'antd';
+import { Alert, App, Button, Col, Form, Input, InputNumber, Modal, Row, Select, Tooltip } from 'antd';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiPatch, apiPost, errorMessage } from '../api/client';
@@ -26,6 +26,8 @@ interface PartFormValues {
   supplier_part?: string;
   description?: string;
   datasheet_url?: string;
+  /** 现有库存（手头实物数量），0.2.0 新增 */
+  stock_qty?: number | null;
 }
 
 interface AttrRow {
@@ -48,6 +50,7 @@ function emptyFormValues(): PartFormValues {
     supplier_part: '',
     description: '',
     datasheet_url: '',
+    stock_qty: 0,
   };
 }
 
@@ -63,6 +66,7 @@ function formValuesFromPart(part: Part | null | undefined): PartFormValues {
     supplier_part: part.supplier_part ?? '',
     description: part.description ?? '',
     datasheet_url: part.datasheet_url ?? '',
+    stock_qty: part.stock_qty ?? 0,
   };
 }
 
@@ -204,6 +208,10 @@ export default function PartFormModal({
       form.setFields([{ name: 'category_id', errors: ['请选择分类'] }]);
       return;
     }
+    // 现有库存：整数且不小于 0（InputNumber 已限制 min=0，这里再兜底一次）
+    const rawStock = values.stock_qty;
+    const stockQty =
+      typeof rawStock === 'number' && Number.isFinite(rawStock) ? Math.max(0, Math.trunc(rawStock)) : 0;
     const fields = {
       category_id: values.category_id,
       value: trim(values.value),
@@ -214,6 +222,7 @@ export default function PartFormModal({
       supplier_part: trim(values.supplier_part),
       description: trim(values.description),
       datasheet_url: trim(values.datasheet_url),
+      stock_qty: stockQty,
     };
     if (!fields.value && !fields.mpn && !fields.supplier_part) {
       form.setFields([{ name: 'value', errors: ['数值/型号、厂家型号、立创料号至少填写一项'] }]);
@@ -323,6 +332,23 @@ export default function PartFormModal({
           <Col xs={24} sm={12}>
             <Form.Item label="立创料号" name="supplier_part">
               <Input placeholder="如 C14663" />
+            </Form.Item>
+          </Col>
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label="现有库存"
+              name="stock_qty"
+              rules={[{ type: 'number', min: 0, message: '现有库存不能小于 0' }]}
+              extra="现有库存（手头实物数量），可用量 = 现有 − 已占用"
+            >
+              <InputNumber
+                min={0}
+                max={1_000_000_000}
+                precision={0}
+                style={{ width: '100%' }}
+                placeholder="0"
+                aria-label="现有库存"
+              />
             </Form.Item>
           </Col>
           <Col xs={24} sm={12}>

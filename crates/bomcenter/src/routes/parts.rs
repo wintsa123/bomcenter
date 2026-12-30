@@ -1,15 +1,18 @@
-//! 物料路由：GET/POST /parts，GET/PATCH/DELETE /parts/{id}。
+//! 物料路由：GET/POST /parts，GET/PATCH/DELETE /parts/{id}，
+//! PUT /parts/{id}/stock，GET /parts/{id}/stock-movements。
 
-use crate::api_types::{Part, PartInput, PartListResponse, PartSaveResponse};
+use crate::api_types::{
+    Part, PartInput, PartListResponse, PartSaveResponse, StockMovementsResponse, StockUpdateRequest,
+};
 use crate::error::AppError;
 use crate::repo;
-use crate::repo::parts::{PartListQuery, PartSort};
+use crate::repo::parts::{PartListQuery, PartSort, StockFilter};
 use crate::repo::query::{parse_flag, parse_json, parse_path_id, parse_query, split_multi};
 use crate::state::AppState;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::{Json, Router};
 
 pub fn router() -> Router<AppState> {
@@ -19,6 +22,8 @@ pub fn router() -> Router<AppState> {
             "/parts/{id}",
             get(get_part).patch(update_part).delete(delete_part),
         )
+        .route("/parts/{id}/stock", put(update_stock))
+        .route("/parts/{id}/stock-movements", get(stock_movements))
 }
 
 /// 把查询串解析为 PartListQuery（校验整数、排序白名单与分页范围）。
@@ -53,6 +58,30 @@ fn parse_list_query(pairs: &[(String, String)]) -> Result<PartListQuery, AppErro
             }
             "unused" => out.unused_only = parse_flag(value),
             "used" => out.used_only = parse_flag(value),
+            "stock" => {
+                let t = value.trim().to_ascii_lowercase();
+                match t.as_str() {
+                    "" | "all" => out.stock = None,
+                    "in" => out.stock = Some(StockFilter::In),
+                    "low" => out.stock = Some(StockFilter::Low),
+                    "out" => out.stock = Some(StockFilter::Out),
+                    "over" => out.stock = Some(StockFilter::Over),
+                    other => {
+                        return Err(AppError::bad_request(
+                            "INVALID_QUERY",
+                            format!(
+                                "stock 只能是 in / low / out / over / all，收到：{other}"
+                            ),
+                        ))
+                    }
+                }
+            }
+            // in_stock=true 等价 stock=in（有可用库存）
+            "in_stock" => {
+                if parse_flag(value) {
+                    out.stock = Some(StockFilter::In);
+                }
+            }
             "attr" => {
                 let t = value.trim();
                 if !t.is_empty() {
@@ -69,6 +98,9 @@ fn parse_list_query(pairs: &[(String, String)]) -> Result<PartListQuery, AppErro
                         "manufacturer" => PartSort::Manufacturer,
                         "supplier_part" => PartSort::SupplierPart,
                         "usage_count" => PartSort::UsageCount,
+                        "available" => PartSort::Available,
+                        "stock" => PartSort::Stock,
+                        "reserved" => PartSort::Reserved,
                         other => {
                             return Err(AppError::bad_request(
                                 "INVALID_QUERY",
@@ -176,4 +208,39 @@ async fn delete_part(
         .any(|(k, v)| k == "force" && parse_flag(v));
     repo::parts::delete_part(&state.db, id, force).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// PUT /api/parts/{id}/stock：`{qty}` 设为绝对值或 `{delta}` 增减量（二选一）。
+async fn update_stock(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<StockUpdateRequest>, JsonRejection>,
+) -> Result<Json<Part>, AppError> {
+    let id = parse_path_id(&id, "物料")?;
+    let req = parse_json(payload)?;
+    let part = repo::stock::update_stock(&state.db, id, &req).await?;
+    Ok(Json(part))
+}
+
+/// GET /api/parts/{id}/stock-movements?limit=50：库存流水（新的在前）。
+async fn stock_movements(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<StockMovementsResponse>, AppError> {
+    let id = parse_path_id(&id, "物料")?;
+    let mut limit: i64 = 50;
+    for (key, value) in parse_query(raw.as_deref()) {
+        if key == "limit" {
+            let t = value.trim();
+            if !t.is_empty() {
+                let n: i64 = t.parse().map_err(|_| {
+                    AppError::bad_request("INVALID_QUERY", format!("limit 必须是整数：{t}"))
+                })?;
+                limit = n.clamp(1, 200);
+            }
+        }
+    }
+    let resp = repo::stock::list_movements(&state.db, id, limit).await?;
+    Ok(Json(resp))
 }

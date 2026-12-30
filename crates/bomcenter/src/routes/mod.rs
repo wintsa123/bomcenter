@@ -1,5 +1,6 @@
 //! API 路由装配。各业务模块提供 `router() -> Router<AppState>`。
 
+pub mod assets;
 pub mod attributes;
 pub mod categories;
 pub mod export;
@@ -7,8 +8,10 @@ pub mod facets;
 pub mod health;
 pub mod import;
 pub mod items;
+pub mod mcp;
 pub mod parts;
 pub mod projects;
+pub mod settings;
 
 use crate::api_types::{ApiError, ApiErrorBody};
 use crate::state::AppState;
@@ -38,5 +41,8 @@ pub fn api_router() -> Router<AppState> {
         .merge(facets::router())
         .merge(export::router())
         .merge(import::router())
+        .merge(assets::router())
+        .merge(settings::router())
+        .merge(mcp::router())
         .fallback(api_not_found)
 }

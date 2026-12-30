@@ -1,4 +1,4 @@
-import { Alert, Button, Input, Radio, Select, Space } from 'antd';
+import { Alert, Button, Checkbox, Input, Radio, Select, Space } from 'antd';
 import type { ImportMode, ProjectSummary } from '../../api/types';
 import { findProjectByName } from './importFormat';
 
@@ -15,6 +15,9 @@ export interface ImportProjectSettingsProps {
   onRetryProjects: () => void;
   targetProjectId: number | null;
   onTargetProjectIdChange: (id: number | null) => void;
+  /** 仅新建模式：是否以草稿工程导入（不占用库存，可稍后转为正式）。 */
+  asDraft: boolean;
+  onAsDraftChange: (value: boolean) => void;
   existingProjectId: number | null;
   onUseExistingProject: (mode: 'replace' | 'merge') => void;
   submitError: string | null;
@@ -48,6 +51,8 @@ export default function ImportProjectSettings({
   onRetryProjects,
   targetProjectId,
   onTargetProjectIdChange,
+  asDraft,
+  onAsDraftChange,
   existingProjectId,
   onUseExistingProject,
   submitError,
@@ -78,34 +83,48 @@ export default function ImportProjectSettings({
       </div>
 
       {mode === 'create' ? (
-        <div className="import-form-grid">
-          <div className="import-form-item">
-            <label htmlFor="import-project-name">
-              工程名称 <span className="import-required">*</span>
-            </label>
-            <Input
-              id="import-project-name"
-              value={projectName}
-              onChange={(event) => onProjectNameChange(event.target.value)}
-              maxLength={100}
-              showCount
-              placeholder="请输入工程名称（不超过 100 个字符）"
-              disabled={disabled}
-              allowClear
-            />
+        <>
+          <div className="import-form-grid">
+            <div className="import-form-item">
+              <label htmlFor="import-project-name">
+                工程名称 <span className="import-required">*</span>
+              </label>
+              <Input
+                id="import-project-name"
+                value={projectName}
+                onChange={(event) => onProjectNameChange(event.target.value)}
+                maxLength={100}
+                showCount
+                placeholder="请输入工程名称（不超过 100 个字符）"
+                disabled={disabled}
+                allowClear
+              />
+            </div>
+            <div className="import-form-item">
+              <label htmlFor="import-project-desc">描述（可选）</label>
+              <Input.TextArea
+                id="import-project-desc"
+                value={description}
+                onChange={(event) => onDescriptionChange(event.target.value)}
+                autoSize={{ minRows: 1, maxRows: 3 }}
+                placeholder="可选：填写工程描述"
+                disabled={disabled}
+              />
+            </div>
           </div>
-          <div className="import-form-item">
-            <label htmlFor="import-project-desc">描述（可选）</label>
-            <Input.TextArea
-              id="import-project-desc"
-              value={description}
-              onChange={(event) => onDescriptionChange(event.target.value)}
-              autoSize={{ minRows: 1, maxRows: 3 }}
-              placeholder="可选：填写工程描述"
+          <div className="import-draft-option">
+            <Checkbox
+              checked={asDraft}
+              onChange={(event) => onAsDraftChange(event.target.checked)}
               disabled={disabled}
-            />
+            >
+              导入为草稿（不占用库存，可稍后转为正式）
+            </Checkbox>
+            <div className="import-hint">
+              草稿工程不计入库存占用，也不能装配扣减；在工程页可随时「转为正式」。
+            </div>
           </div>
-        </div>
+        </>
       ) : (
         <div className="import-form-grid">
           <div className="import-form-item">

@@ -74,12 +74,31 @@ pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse,
         sqlx::query_scalar("SELECT COUNT(DISTINCT part_id) FROM bom_items")
             .fetch_one(&mut *conn)
             .await?;
+    let total_stock: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(stock_qty), 0) FROM parts")
+        .fetch_one(&mut *conn)
+        .await?;
+    // 低库存/缺料物料：可用量（现有 − 已占用）<= 0 的物料数
+    let low_stock_parts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM parts p \
+         WHERE (p.stock_qty - (SELECT COALESCE(SUM(bi.qty), 0) FROM bom_items bi \
+             JOIN projects pr ON pr.id = bi.project_id \
+             WHERE bi.part_id = p.id AND pr.status = 'active' AND pr.stock_consumed = 0)) <= 0",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let draft_projects: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE status = 'draft'")
+            .fetch_one(&mut *conn)
+            .await?;
     let stats = Stats {
         parts,
         projects,
         bom_items,
         used_parts,
         unused_parts: parts - used_parts,
+        total_stock,
+        low_stock_parts,
+        draft_projects,
     };
 
     // 2) 分类（含物料数）

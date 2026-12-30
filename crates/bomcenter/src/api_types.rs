@@ -40,6 +40,10 @@ pub struct Usage {
     pub project_name: String,
     pub qty: i64,
     pub designators: String,
+    /// 工程状态：active | draft
+    pub project_status: String,
+    /// 该工程是否已装配扣减库存
+    pub consumed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +59,12 @@ pub struct Part {
     pub supplier_part: String,
     pub description: String,
     pub datasheet_url: String,
+    /// 现有库存（手头实物数量）
+    pub stock_qty: i64,
+    /// 已占用：所有 active 且未扣减工程的本物料 BOM 用量合计
+    pub reserved_qty: i64,
+    /// 可用量 = 现有库存 - 已占用（可为负）
+    pub available_qty: i64,
     pub attributes: Vec<AttributeValue>,
     pub usage: Vec<Usage>,
     pub created_at: String,
@@ -72,8 +82,80 @@ pub struct PartInput {
     pub supplier_part: Option<String>,
     pub description: Option<String>,
     pub datasheet_url: Option<String>,
+    /// 现有库存（绝对值，>= 0）；PATCH 时写入差额流水
+    pub stock_qty: Option<i64>,
     /// key → 新值；值为 null 或空字符串表示删除该属性；未出现的 key 保持不变。
     pub attributes: Option<BTreeMap<String, Option<String>>>,
+}
+
+/// 库存调整请求：`qty`（设为绝对值）与 `delta`（增减量）二选一。
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct StockUpdateRequest {
+    pub qty: Option<i64>,
+    pub delta: Option<i64>,
+    pub note: Option<String>,
+}
+
+/// 一条库存流水。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockMovement {
+    pub id: i64,
+    pub batch_id: String,
+    pub part_id: i64,
+    pub project_id: Option<i64>,
+    pub project_name: Option<String>,
+    pub delta: i64,
+    /// set | adjust | consume | unconsume
+    pub kind: String,
+    pub note: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockMovementsResponse {
+    pub items: Vec<StockMovement>,
+}
+
+/// 装配扣减请求。
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ConsumeRequest {
+    /// 库存不足时是否仍强制扣减（允许扣成负数）
+    pub allow_negative: Option<bool>,
+    pub note: Option<String>,
+}
+
+/// 某颗物料在扣减时的缺口。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockShortage {
+    pub part_id: i64,
+    pub value: String,
+    pub package: String,
+    pub required: i64,
+    pub stock_qty: i64,
+    pub shortage: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsumeResponse {
+    pub project_id: i64,
+    pub batch_id: String,
+    pub consumed_at: String,
+    pub lines: i64,
+    pub total_qty: i64,
+    pub allow_negative: bool,
+    /// 允许负库存时实际产生的缺口（正常情况下为空）
+    pub shortages: Vec<StockShortage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnconsumeResponse {
+    pub project_id: i64,
+    /// 被恢复的 consume 批次
+    pub restored_batch_id: Option<String>,
+    /// 本次恢复流水使用的批次
+    pub new_batch_id: String,
+    pub restored_lines: i64,
+    pub restored_qty: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,10 +230,20 @@ pub struct ProjectSummary {
     pub description: String,
     pub source_type: String,
     pub source_file: String,
+    /// active | draft
+    pub status: String,
+    /// 是否已装配扣减库存
+    pub stock_consumed: bool,
+    /// 最近一次装配扣减时间
+    pub consumed_at: Option<String>,
     pub line_count: i64,
     pub part_count: i64,
     pub total_qty: i64,
     pub category_count: i64,
+    /// 工程图片资产数量
+    pub asset_count: i64,
+    /// 缺料行数（已扣减工程为 0；active 看全局可用量是否为负；draft 看本工程需求是否超过可用量）
+    pub shortage_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -175,18 +267,40 @@ pub struct BomItem {
 pub struct ProjectDetail {
     pub project: ProjectSummary,
     pub items: Vec<BomItem>,
+    /// 工程图片资产元数据（不含图片字节）
+    pub assets: Vec<ProjectAssetMeta>,
+}
+
+/// 工程图片资产元数据（GET /api/projects/{id} 返回；图片字节走 /api/projects/{id}/assets/{asset_id}）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectAssetMeta {
+    pub id: i64,
+    pub project_id: i64,
+    /// schematic | pcb | panel | other
+    pub kind: String,
+    pub name: String,
+    pub doc_uuid: String,
+    pub mime: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub byte_size: i64,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProjectCreate {
     pub name: String,
     pub description: Option<String>,
+    /// active | draft，缺省 active
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProjectPatch {
     pub name: Option<String>,
     pub description: Option<String>,
+    /// active | draft；草稿转正式、正式转草稿（仅未扣减工程）
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -219,6 +333,12 @@ pub struct Stats {
     pub bom_items: i64,
     pub used_parts: i64,
     pub unused_parts: i64,
+    /// 全部物料现有库存合计
+    pub total_stock: i64,
+    /// 可用量 <= 0 的物料数（含缺货与被占满）
+    pub low_stock_parts: i64,
+    /// 草稿工程数
+    pub draft_projects: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +524,22 @@ pub struct PreviewResponse {
     pub warnings: Vec<ImportWarning>,
     pub stats: PreviewStats,
     pub suggested_project_name: String,
+    /// 工程图片资产（嘉立创工程包内 IMAGE/<docUuid>.webp 等），CSV/Excel 为空
+    pub assets: Vec<PreviewAsset>,
+}
+
+/// 暂存阶段的工程图片资产（用于导入向导预览；字节走 /api/import/preview-asset/{token}/{key}）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewAsset {
+    pub key: String,
+    /// schematic | pcb | panel | other
+    pub kind: String,
+    pub name: String,
+    pub doc_uuid: String,
+    pub mime: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub byte_size: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -450,6 +586,8 @@ pub struct ImportCommitRequest {
     pub project: ProjectSpec,
     pub mode: ImportMode,
     pub target_project_id: Option<i64>,
+    /// true = 导入为草稿工程（不占用库存）；仅新建模式生效，覆盖/合并模式为保持工程状态
+    pub as_draft: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,5 +603,49 @@ pub struct ImportCommitResponse {
     pub lines_removed: i64,
     pub designator_count: usize,
     pub total_qty: i64,
+    /// 本次写入的工程图片资产数量
+    pub assets_saved: i64,
     pub warnings: Vec<ImportWarning>,
+}
+
+// ---------------------------------------------------------------------------
+// 设置与 MCP
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsResponse {
+    pub site_name: String,
+    pub mcp_enabled: bool,
+    /// 当前 MCP 访问令牌；空字符串表示尚未生成
+    pub mcp_token: String,
+    pub version: String,
+    /// MCP 端点路径（相对站点根路径），固定为 `/mcp`
+    pub mcp_endpoint: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SettingsPatch {
+    pub site_name: Option<String>,
+    pub mcp_enabled: Option<bool>,
+}
+
+/// MCP 工具元信息（供设置页展示；与 MCP `tools/list` 的 name/description/inputSchema 一致）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpToolInfo {
+    pub name: String,
+    pub description: String,
+    #[serde(rename = "inputSchema")]
+    pub input_schema: serde_json::Value,
+    #[serde(rename = "readOnly")]
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpInfoResponse {
+    pub enabled: bool,
+    pub endpoint_path: String,
+    pub protocol_version: String,
+    pub server_name: String,
+    pub server_version: String,
+    pub tools: Vec<McpToolInfo>,
 }

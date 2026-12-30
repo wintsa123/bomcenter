@@ -5,6 +5,7 @@ import {
   Button,
   Empty,
   Input,
+  Modal,
   Popconfirm,
   Result,
   Select,
@@ -18,20 +19,43 @@ import {
 import type { TableColumnsType } from 'antd';
 import {
   ArrowLeftOutlined,
+  CheckCircleOutlined,
   CloudUploadOutlined,
   DeleteOutlined,
   DownOutlined,
   DownloadOutlined,
   EditOutlined,
   FilterOutlined,
+  MinusCircleOutlined,
   PlusOutlined,
   RightOutlined,
   SearchOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ApiRequestError, apiDelete, apiGet, apiPatch, apiUrl, errorMessage } from '../../api/client';
-import type { BomItem, FacetsResponse, Part, ProjectDetail } from '../../api/types';
+import {
+  ApiRequestError,
+  apiDelete,
+  apiGet,
+  apiPatch,
+  apiPost,
+  apiUrl,
+  errorCode,
+  errorMessage,
+} from '../../api/client';
+import type {
+  BomItem,
+  ConsumeResponse,
+  FacetsResponse,
+  Part,
+  ProjectAssetMeta,
+  ProjectDetail,
+  ProjectSummary,
+  StockShortage,
+  UnconsumeResponse,
+} from '../../api/types';
+import AssetGallery from '../../components/AssetGallery';
 import AttributeFilter, { type AttrCondition } from '../../components/AttributeFilter';
 import { matchesAttrConditions } from '../../components/attrFilter';
 import BomItemFormModal from '../../components/BomItemFormModal';
@@ -69,8 +93,94 @@ interface BomGroup {
   qty: number;
 }
 
+interface StatusBadge {
+  label: string;
+  color: string;
+}
+
+const LOCK_HINT = '该工程已装配扣减库存，BOM 已锁定；如需修改请先撤销扣减。';
+
+/** 工程状态标签：草稿 → 橙；已扣减 → 绿；其余（正式且未扣减）→ 蓝「待装配」。 */
+function projectStatusBadge(
+  project: Pick<ProjectSummary, 'status' | 'stock_consumed'>,
+): StatusBadge {
+  if (project.status === 'draft') return { label: '草稿', color: 'orange' };
+  if (project.stock_consumed) return { label: '已扣减', color: 'green' };
+  return { label: '待装配', color: 'blue' };
+}
+
+/** 从 409 INSUFFICIENT_STOCK 的 details.shortages 中提取缺口列表（容错解析）。 */
+function shortagesFromError(error: unknown): StockShortage[] {
+  if (!(error instanceof ApiRequestError)) return [];
+  const details = error.details;
+  if (!details || typeof details !== 'object') return [];
+  const raw = (details as { shortages?: unknown }).shortages;
+  if (!Array.isArray(raw)) return [];
+  const out: StockShortage[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Partial<StockShortage>;
+    if (
+      typeof item.part_id !== 'number' ||
+      typeof item.required !== 'number' ||
+      typeof item.stock_qty !== 'number' ||
+      typeof item.shortage !== 'number'
+    ) {
+      continue;
+    }
+    out.push({
+      part_id: item.part_id,
+      value: typeof item.value === 'string' ? item.value : '',
+      package: typeof item.package === 'string' ? item.package : '',
+      required: item.required,
+      stock_qty: item.stock_qty,
+      shortage: item.shortage,
+    });
+  }
+  return out;
+}
+
+const SHORTAGE_COLUMNS: TableColumnsType<StockShortage> = [
+  {
+    title: '物料',
+    key: 'part',
+    render: (_value: unknown, record: StockShortage) => (
+      <div className="bom-part-cell">
+        <div className="part-cell-value">{record.value || '（无型号）'}</div>
+        {record.package && <div className="part-cell-desc">{record.package}</div>}
+      </div>
+    ),
+  },
+  {
+    title: '需求',
+    dataIndex: 'required',
+    key: 'required',
+    width: 72,
+    align: 'right',
+    render: (value: number) => formatCount(value),
+  },
+  {
+    title: '现有库存',
+    dataIndex: 'stock_qty',
+    key: 'stock_qty',
+    width: 88,
+    align: 'right',
+    render: (value: number) => formatCount(value),
+  },
+  {
+    title: '缺口',
+    dataIndex: 'shortage',
+    key: 'shortage',
+    width: 72,
+    align: 'right',
+    render: (value: number) => (
+      <span className="consume-shortage-num">{formatCount(value)}</span>
+    ),
+  },
+];
+
 export default function ProjectDetailPage() {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const params = useParams<{ id: string }>();
@@ -96,6 +206,15 @@ export default function ProjectDetailPage() {
 
   const project = detailQuery.data?.project;
   const items = useMemo<BomItem[]>(() => detailQuery.data?.items ?? [], [detailQuery.data]);
+  const assets = useMemo<ProjectAssetMeta[]>(
+    () => detailQuery.data?.assets ?? [],
+    [detailQuery.data],
+  );
+
+  // 状态派生（project 加载前为 undefined，按「未锁」处理）。
+  const isDraft = project?.status === 'draft';
+  const isConsumed = project?.stock_consumed === true;
+  const isLocked = isConsumed;
 
   const sortedCategories = useMemo(() => {
     const list = facetsQuery.data?.categories ?? categoriesQuery.data ?? [];
@@ -121,6 +240,15 @@ export default function ProjectDetailPage() {
     mode: 'create',
     item: null,
   });
+
+  // ---- 库存扣减 / 状态切换 ----
+  const [activating, setActivating] = useState(false);
+  const [consuming, setConsuming] = useState(false);
+  const [unconsuming, setUnconsuming] = useState(false);
+  const [shortageDialog, setShortageDialog] = useState<{
+    shortages: StockShortage[];
+    message: string;
+  } | null>(null);
 
   // ---- 确认状态选项（来自当前工程实际数据）----
   const statusOptions = useMemo(() => {
@@ -241,6 +369,10 @@ export default function ProjectDetailPage() {
     },
     onError: (error) => {
       message.error(errorMessage(error));
+      if (errorCode(error) === 'PROJECT_CONSUMED') {
+        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+        queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
     },
   });
 
@@ -252,6 +384,10 @@ export default function ProjectDetailPage() {
     },
     onError: (error) => {
       message.error(errorMessage(error));
+      if (errorCode(error) === 'PROJECT_CONSUMED') {
+        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+        queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
     },
   });
 
@@ -281,8 +417,20 @@ export default function ProjectDetailPage() {
     setDrawerOpen(true);
   };
 
-  const openCreateItem = () => setItemForm({ open: true, mode: 'create', item: null });
-  const openEditItem = (item: BomItem) => setItemForm({ open: true, mode: 'edit', item });
+  const openCreateItem = () => {
+    if (isLocked) {
+      message.warning(LOCK_HINT);
+      return;
+    }
+    setItemForm({ open: true, mode: 'create', item: null });
+  };
+  const openEditItem = (item: BomItem) => {
+    if (isLocked) {
+      message.warning(LOCK_HINT);
+      return;
+    }
+    setItemForm({ open: true, mode: 'edit', item });
+  };
   const closeItemForm = () => setItemForm((prev) => ({ ...prev, open: false }));
 
   const handleItemSaved = (_saved: BomItem, mode: ItemFormMode) => {
@@ -404,6 +552,127 @@ export default function ProjectDetailPage() {
     );
   }
 
+  // ---- 库存操作（project 已确保存在）----
+  const runConsume = async (allowNegative: boolean): Promise<'ok' | 'shortage' | 'error'> => {
+    setConsuming(true);
+    try {
+      const res = await apiPost<ConsumeResponse>(`projects/${projectId}/consume`, {
+        allow_negative: allowNegative,
+      });
+      const suffix = res.allow_negative ? '（允许负库存）' : '';
+      message.success(
+        `已扣减 ${formatCount(res.lines)} 行 / 共 ${formatCount(res.total_qty)} 件${suffix}`,
+      );
+      invalidateProject();
+      return 'ok';
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === 'INSUFFICIENT_STOCK') {
+        setShortageDialog({
+          shortages: shortagesFromError(error),
+          message: errorMessage(error),
+        });
+        return 'shortage';
+      }
+      message.error(errorMessage(error));
+      if (code === 'PROJECT_CONSUMED' || code === 'PROJECT_DRAFT' || code === 'EMPTY_BOM') {
+        // 工程状态可能已过期（例如在另一标签页被操作）：刷新详情与列表
+        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+        queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
+      return 'error';
+    } finally {
+      setConsuming(false);
+    }
+  };
+
+  const handleConsume = () => {
+    if (isLocked) return;
+    modal.confirm({
+      title: '装配扣减库存？',
+      content: (
+        <div>
+          <p>将按本工程 BOM 全部行扣减库存并生成库存流水。</p>
+          <p>扣减后 BOM 锁定，不能再增删改；可随时「撤销扣减」恢复库存。</p>
+          <p className="muted">若库存不足会列出缺口，可选择强制扣减（允许负库存）。</p>
+        </div>
+      ),
+      okText: '装配扣减',
+      cancelText: '取消',
+      onOk: async () => {
+        await runConsume(false);
+      },
+    });
+  };
+
+  const handleForceConsume = async () => {
+    const outcome = await runConsume(true);
+    if (outcome !== 'error') setShortageDialog(null);
+  };
+
+  const handleUnconsume = () => {
+    modal.confirm({
+      title: '撤销装配扣减？',
+      content: (
+        <div>
+          <p>将把本工程最近一次扣减的库存返还到物料现有库存，并生成一条撤销流水。</p>
+          <p className="muted">撤销后 BOM 解除锁定，工程恢复为「待装配」状态。</p>
+        </div>
+      ),
+      okText: '撤销扣减',
+      cancelText: '取消',
+      onOk: async () => {
+        setUnconsuming(true);
+        try {
+          const res = await apiPost<UnconsumeResponse>(`projects/${projectId}/unconsume`, {});
+          message.success(
+            `已恢复库存：${formatCount(res.restored_lines)} 行 / 共 ${formatCount(res.restored_qty)} 件`,
+          );
+          invalidateProject();
+        } catch (error) {
+          message.error(errorMessage(error));
+          if (errorCode(error) === 'PROJECT_NOT_CONSUMED') {
+            queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+            queryClient.invalidateQueries({ queryKey: ['projects'] });
+          }
+        } finally {
+          setUnconsuming(false);
+        }
+      },
+    });
+  };
+
+  const handleActivate = () => {
+    modal.confirm({
+      title: '转为正式工程？',
+      content: (
+        <div>
+          <p>转为正式后，该工程的 BOM 用量会占用库存（可用量 = 现有库存 − 已占用）。</p>
+          <p className="muted">草稿工程不占用库存；转为正式后可继续执行「装配扣减库存」。</p>
+        </div>
+      ),
+      okText: '转为正式',
+      cancelText: '取消',
+      onOk: async () => {
+        setActivating(true);
+        try {
+          await apiPatch<ProjectSummary>(`projects/${projectId}`, { status: 'active' });
+          message.success('已转为正式工程');
+          invalidateProject();
+        } catch (error) {
+          message.error(errorMessage(error));
+        } finally {
+          setActivating(false);
+        }
+      },
+    });
+  };
+
+  const statusBadge = projectStatusBadge(project);
+  const deleteProjectDescription = isConsumed
+    ? '该工程已扣减库存，删除不会自动返还库存，建议先撤销扣减。删除后将移除该工程的 BOM 行；物料库中的物料会保留。此操作不可恢复。'
+    : '将移除该工程的 BOM 行；物料库中的物料会保留。此操作不可恢复。';
+
   // ---- BOM 表格列 ----
   const columns: TableColumnsType<BomItem> = [
     {
@@ -423,6 +692,7 @@ export default function ProjectDetailPage() {
         <QtyEditor
           value={record.qty}
           designatorCount={countDesignators(record.designators)}
+          disabled={isLocked}
           onSave={(qty) => handleQtySave(record, qty)}
         />
       ),
@@ -581,34 +851,38 @@ export default function ProjectDetailPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 128,
+      width: isLocked ? 72 : 128,
       fixed: 'right',
       render: (_value: unknown, record: BomItem) => (
         <Space size={0} className="bom-row-actions">
-          <Button type="link" size="small" onClick={() => openEditItem(record)}>
-            编辑
-          </Button>
+          {!isLocked && (
+            <Button type="link" size="small" onClick={() => openEditItem(record)}>
+              编辑
+            </Button>
+          )}
           <Button type="link" size="small" onClick={() => openDrawer(record.part)}>
             详情
           </Button>
-          <Popconfirm
-            title="删除该 BOM 行？"
-            description="仅从本工程移除，不影响物料库。"
-            okText="删除"
-            cancelText="取消"
-            okButtonProps={{ danger: true }}
-            onConfirm={async () => {
-              try {
-                await deleteItemMutation.mutateAsync(record);
-              } catch {
-                // 错误已在 onError 中提示
-              }
-            }}
-          >
-            <Button type="link" size="small" danger>
-              删除
-            </Button>
-          </Popconfirm>
+          {!isLocked && (
+            <Popconfirm
+              title="删除该 BOM 行？"
+              description="仅从本工程移除，不影响物料库。"
+              okText="删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={async () => {
+                try {
+                  await deleteItemMutation.mutateAsync(record);
+                } catch {
+                  // 错误已在 onError 中提示
+                }
+              }}
+            >
+              <Button type="link" size="small" danger>
+                删除
+              </Button>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
@@ -627,8 +901,8 @@ export default function ProjectDetailPage() {
           <div className="project-head-title-row">
             <Typography.Title
               level={3}
-              className="page-title clickable"
-              title="点击编辑工程名称与描述"
+              className="page-title clickable project-head-name"
+              title={`${project.name}（点击编辑工程名称与描述）`}
               onClick={() => setProjectFormOpen(true)}
             >
               {project.name}
@@ -645,28 +919,77 @@ export default function ProjectDetailPage() {
             <Tag color={sourceTypeColor(project.source_type)}>
               {sourceTypeLabel(project.source_type)}
             </Tag>
+            <Tag color={statusBadge.color}>{statusBadge.label}</Tag>
           </div>
           <div className="page-subtitle">
             更新于 {formatDateTime(project.updated_at)} · 创建于 {formatDateTime(project.created_at)}
             {project.source_file ? ` · 来源文件 ${project.source_file}` : ''}
+            {isConsumed && project.consumed_at
+              ? ` · 装配扣减于 ${formatDateTime(project.consumed_at)}`
+              : ''}
           </div>
           {project.description && (
             <div className="project-head-desc">{project.description}</div>
           )}
         </div>
         <Space wrap>
-          <Button icon={<CloudUploadOutlined />} onClick={() => openImport(project.id)}>
-            导入更新
-          </Button>
+          {isDraft && (
+            <Button
+              type="primary"
+              icon={<CheckCircleOutlined />}
+              loading={activating}
+              onClick={handleActivate}
+            >
+              转为正式
+            </Button>
+          )}
+          {!isDraft && !isConsumed && (
+            <Button
+              type="primary"
+              icon={<MinusCircleOutlined />}
+              loading={consuming}
+              onClick={handleConsume}
+            >
+              装配扣减库存
+            </Button>
+          )}
+          {isConsumed && (
+            <Button icon={<UndoOutlined />} loading={unconsuming} onClick={handleUnconsume}>
+              撤销扣减
+            </Button>
+          )}
+          {isLocked ? (
+            <Tooltip title={LOCK_HINT}>
+              <span>
+                <Button icon={<CloudUploadOutlined />} disabled>
+                  导入更新
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            <Button icon={<CloudUploadOutlined />} onClick={() => openImport(project.id)}>
+              导入更新
+            </Button>
+          )}
           <Button icon={<DownloadOutlined />} onClick={handleExport}>
             导出 CSV
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreateItem}>
-            手动新增行
-          </Button>
+          {isLocked ? (
+            <Tooltip title={LOCK_HINT}>
+              <span>
+                <Button icon={<PlusOutlined />} disabled>
+                  手动新增行
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            <Button icon={<PlusOutlined />} onClick={openCreateItem}>
+              手动新增行
+            </Button>
+          )}
           <Popconfirm
             title="删除工程？"
-            description="将移除该工程的 BOM 行；物料库中的物料会保留。此操作不可恢复。"
+            description={deleteProjectDescription}
             okText="删除"
             cancelText="取消"
             okButtonProps={{ danger: true }}
@@ -685,6 +1008,57 @@ export default function ProjectDetailPage() {
         </Space>
       </div>
 
+      {isLocked && (
+        <Alert
+          className="project-alert"
+          type="warning"
+          showIcon
+          message={LOCK_HINT}
+          description={
+            project.consumed_at ? `装配扣减时间：${formatDateTime(project.consumed_at)}` : undefined
+          }
+          action={
+            <Button
+              size="small"
+              icon={<UndoOutlined />}
+              loading={unconsuming}
+              onClick={handleUnconsume}
+            >
+              撤销扣减
+            </Button>
+          }
+        />
+      )}
+      {!isConsumed && project.shortage_count > 0 && (
+        <Alert
+          className="project-alert"
+          type="warning"
+          showIcon
+          message={`缺料 ${formatCount(project.shortage_count)} 行：库存可用量不足；可到物料库查看，装配扣减时会校验库存。`}
+          description={
+            isDraft
+              ? '当前为草稿工程：草稿不占用库存，转为正式后才会参与占用与缺料判定。'
+              : undefined
+          }
+        />
+      )}
+
+      {assets.length > 0 ? (
+        <div className="panel project-assets-panel">
+          <div className="project-assets-head">
+            <span className="project-assets-title">原理图 / PCB 预览</span>
+            <span className="project-assets-sub">共 {assets.length} 张，点击图片可全屏放大</span>
+          </div>
+          <AssetGallery projectId={project.id} assets={assets} />
+        </div>
+      ) : (
+        project.source_type.startsWith('jlc') && (
+          <div className="project-assets-empty">
+            该工程没有原理图/PCB 预览图（仅嘉立创工程文件包含）
+          </div>
+        )
+      )}
+
       <div className="bom-stats">
         <span className="bom-stat">
           行数 <b>{formatCount(project.line_count)}</b>
@@ -698,6 +1072,11 @@ export default function ProjectDetailPage() {
         <span className="bom-stat">
           分类数 <b>{formatCount(project.category_count)}</b>
         </span>
+        {project.shortage_count > 0 && !isConsumed && (
+          <span className="bom-stat is-shortage">
+            缺料 <b>{formatCount(project.shortage_count)}</b> 行
+          </span>
+        )}
         {hasActiveFilter && (
           <span className="bom-stat is-filtered">
             筛选后 <b>{formatCount(filteredItems.length)}</b> 行
@@ -766,14 +1145,16 @@ export default function ProjectDetailPage() {
         <div className="panel bom-empty">
           {items.length === 0 ? (
             <Empty description="该工程还没有 BOM 行">
-              <Space wrap>
-                <Button type="primary" icon={<PlusOutlined />} onClick={openCreateItem}>
-                  手动新增行
-                </Button>
-                <Button icon={<CloudUploadOutlined />} onClick={() => openImport(project.id)}>
-                  导入 BOM
-                </Button>
-              </Space>
+              {!isLocked && (
+                <Space wrap>
+                  <Button type="primary" icon={<PlusOutlined />} onClick={openCreateItem}>
+                    手动新增行
+                  </Button>
+                  <Button icon={<CloudUploadOutlined />} onClick={() => openImport(project.id)}>
+                    导入 BOM
+                  </Button>
+                </Space>
+              )}
             </Empty>
           ) : (
             <Empty description="没有符合当前筛选条件的 BOM 行">
@@ -838,6 +1219,54 @@ export default function ProjectDetailPage() {
           }
         />
       )}
+
+      <Modal
+        open={shortageDialog !== null}
+        title="库存不足，无法直接扣减"
+        width={640}
+        okText="仍要强制扣减（允许负库存）"
+        okButtonProps={{ danger: true }}
+        cancelText="取消"
+        confirmLoading={consuming}
+        maskClosable={!consuming}
+        keyboard={!consuming}
+        onOk={() => {
+          void handleForceConsume();
+        }}
+        onCancel={() => {
+          if (!consuming) setShortageDialog(null);
+        }}
+      >
+        {shortageDialog && (
+          <div className="consume-shortage">
+            <Alert
+              type="warning"
+              showIcon
+              message={shortageDialog.message || '库存不足'}
+              description={
+                shortageDialog.shortages.length > 0
+                  ? `以下 ${shortageDialog.shortages.length} 种物料的现有库存不足以覆盖本工程 BOM 用量：`
+                  : '后端未返回缺料明细，请到物料库核对可用量。'
+              }
+            />
+            {shortageDialog.shortages.length > 0 && (
+              <Table<StockShortage>
+                className="consume-shortage-table"
+                rowKey="part_id"
+                size="small"
+                bordered
+                pagination={false}
+                dataSource={shortageDialog.shortages}
+                columns={SHORTAGE_COLUMNS}
+                scroll={{ x: 420 }}
+              />
+            )}
+            <div className="consume-shortage-hint">
+              「仍要强制扣减」会把库存扣成负数并生成流水，之后可在本页「撤销扣减」恢复。
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <PartDrawer
         open={drawerOpen}

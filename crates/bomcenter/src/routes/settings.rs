@@ -1,0 +1,58 @@
+//! 设置路由：GET/PATCH /settings、POST /settings/mcp-token/rotate、GET /settings/mcp-info。
+
+use crate::api_types::{
+    McpInfoResponse, SettingsPatch, SettingsResponse,
+};
+use crate::error::AppError;
+use crate::mcp;
+use crate::repo;
+use crate::repo::query::parse_json;
+use crate::state::AppState;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::State;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/settings", get(get_settings).patch(patch_settings))
+        .route("/settings/mcp-token/rotate", post(rotate_mcp_token))
+        .route("/settings/mcp-info", get(mcp_info))
+}
+
+/// GET /api/settings：站点名称、MCP 开关与令牌、版本、MCP 端点路径。
+async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsResponse>, AppError> {
+    let resp = repo::settings::load_settings(&state.db, &state.cfg.version).await?;
+    Ok(Json(resp))
+}
+
+/// PATCH /api/settings：`{site_name?, mcp_enabled?}`。
+async fn patch_settings(
+    State(state): State<AppState>,
+    payload: Result<Json<SettingsPatch>, JsonRejection>,
+) -> Result<Json<SettingsResponse>, AppError> {
+    let patch = parse_json(payload)?;
+    let resp = repo::settings::patch_settings(&state.db, &state.cfg.version, &patch).await?;
+    Ok(Json(resp))
+}
+
+/// POST /api/settings/mcp-token/rotate：生成新的 MCP 令牌（旧令牌立即失效）。
+async fn rotate_mcp_token(
+    State(state): State<AppState>,
+) -> Result<Json<SettingsResponse>, AppError> {
+    let resp = repo::settings::rotate_mcp_token(&state.db, &state.cfg.version).await?;
+    Ok(Json(resp))
+}
+
+/// GET /api/settings/mcp-info：MCP 端点元信息与工具清单（供设置页渲染样例）。
+async fn mcp_info(State(state): State<AppState>) -> Result<Json<McpInfoResponse>, AppError> {
+    let (enabled, _token) = repo::settings::mcp_config(&state.db).await?;
+    Ok(Json(McpInfoResponse {
+        enabled,
+        endpoint_path: repo::settings::MCP_ENDPOINT_PATH.to_string(),
+        protocol_version: mcp::PROTOCOL_VERSION.to_string(),
+        server_name: mcp::SERVER_NAME.to_string(),
+        server_version: state.cfg.version.clone(),
+        tools: mcp::tools::tool_infos(),
+    }))
+}

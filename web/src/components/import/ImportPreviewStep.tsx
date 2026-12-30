@@ -1,6 +1,12 @@
-import { Alert, Button, Empty, InputNumber, Select, Space, Tag } from 'antd';
+import { Alert, Button, Empty, Image, InputNumber, Select, Space, Tag } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
+import { previewAssetUrl } from '../../api/client';
 import type { ColumnMapping, MappingKey, PreviewResponse } from '../../api/types';
+import {
+  assetKindColor,
+  assetKindLabel,
+  formatAssetMeta,
+} from '../AssetGallery';
 import ImportMappingPanel from './ImportMappingPanel';
 import ImportProjectSettings from './ImportProjectSettings';
 import type { ImportProjectSettingsProps } from './ImportProjectSettings';
@@ -52,6 +58,7 @@ export default function ImportPreviewStep({
   const jlcEmpty = !isTable && jlcItems.length === 0;
   const stats = preview.stats;
   const sheetOptions = preview.sheets.map((name) => ({ value: name, label: name }));
+  const assets = preview.assets ?? [];
 
   return (
     <div className="import-preview-step">
@@ -88,6 +95,42 @@ export default function ImportPreviewStep({
       </div>
 
       <ImportWarnings warnings={preview.warnings} />
+
+      {assets.length > 0 && (
+        <div className="import-assets">
+          <div className="import-section-title">
+            原理图 / PCB 预览
+            <span className="import-hint-inline">
+              共 {assets.length} 张，点击图片可放大；导入后会保存到工程
+            </span>
+          </div>
+          <Image.PreviewGroup>
+            <div className="import-asset-grid">
+              {assets.map((asset) => {
+                const url = previewAssetUrl(preview.token, asset.key);
+                const name = asset.name || `${assetKindLabel(asset.kind)} #${asset.key}`;
+                const meta = formatAssetMeta(asset.width, asset.height, asset.byte_size);
+                return (
+                  <div className="import-asset-card" key={asset.key}>
+                    <div className="import-asset-thumb">
+                      <Image src={url} alt={name} loading="lazy" />
+                    </div>
+                    <div className="import-asset-meta">
+                      <Tag color={assetKindColor(asset.kind)}>
+                        {assetKindLabel(asset.kind)}
+                      </Tag>
+                      <span className="import-asset-name" title={name}>
+                        {name}
+                      </span>
+                    </div>
+                    {meta && <div className="import-asset-sub">{meta}</div>}
+                  </div>
+                );
+              })}
+            </div>
+          </Image.PreviewGroup>
+        </div>
+      )}
 
       {isTable ? (
         <>

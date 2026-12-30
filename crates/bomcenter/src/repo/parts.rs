@@ -29,6 +29,7 @@ pub struct PartCore {
     pub supplier_part: String,
     pub description: String,
     pub datasheet_url: String,
+    pub stock_qty: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -46,6 +47,7 @@ struct PartListRow {
     supplier_part: String,
     description: String,
     datasheet_url: String,
+    stock_qty: i64,
     created_at: String,
     updated_at: String,
 }
@@ -69,13 +71,27 @@ struct PartUsageRow {
     project_name: String,
     qty: i64,
     designators: String,
+    project_status: String,
+    stock_consumed: i64,
 }
 
 struct UsageAcc {
     project_name: String,
     qty: i64,
     designators: Vec<String>,
+    project_status: String,
+    consumed: bool,
 }
+
+/// 已占用量的 SQL 子查询（依赖外层别名 `p`）：所有 active 且未扣减工程的本物料 BOM 用量合计。
+const RESERVED_SQL: &str = "(SELECT COALESCE(SUM(bi_r.qty), 0) FROM bom_items bi_r \
+     JOIN projects pr_r ON pr_r.id = bi_r.project_id \
+     WHERE bi_r.part_id = p.id AND pr_r.status = 'active' AND pr_r.stock_consumed = 0)";
+
+/// 可用量表达式：现有库存 − 已占用量（可为负）。
+const AVAILABLE_SQL: &str = "(p.stock_qty - (SELECT COALESCE(SUM(bi_a.qty), 0) FROM bom_items bi_a \
+     JOIN projects pr_a ON pr_a.id = bi_a.project_id \
+     WHERE bi_a.part_id = p.id AND pr_a.status = 'active' AND pr_a.stock_consumed = 0))";
 
 fn trim_to_string(v: Option<&str>) -> String {
     v.map(str::trim).unwrap_or("").to_string()
@@ -100,7 +116,8 @@ pub async fn load_part_core(
 ) -> Result<Option<PartCore>, AppError> {
     let row: Option<PartCore> = sqlx::query_as(
         "SELECT id, dedupe_key, category_id, value, package, mpn, manufacturer, supplier, \
-         supplier_part, description, datasheet_url, created_at, updated_at FROM parts WHERE id = ?",
+         supplier_part, description, datasheet_url, stock_qty, created_at, updated_at \
+         FROM parts WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -131,7 +148,7 @@ pub async fn load_parts(
     let mut qb = QueryBuilder::<Sqlite>::new(
         "SELECT p.id, p.category_id, c.name AS category_name, p.value, p.package, p.mpn, \
          p.manufacturer, p.supplier, p.supplier_part, p.description, p.datasheet_url, \
-         p.created_at, p.updated_at \
+         p.stock_qty, p.created_at, p.updated_at \
          FROM parts p JOIN categories c ON c.id = p.category_id WHERE p.id IN (",
     );
     for (i, id) in unique_ids.iter().enumerate() {
@@ -173,7 +190,8 @@ pub async fn load_parts(
 
     // 3) 使用情况（一次批量查询，在内存里按工程聚合）
     let mut qb = QueryBuilder::<Sqlite>::new(
-        "SELECT bi.part_id, bi.project_id, pr.name AS project_name, bi.qty, bi.designators \
+        "SELECT bi.part_id, bi.project_id, pr.name AS project_name, bi.qty, bi.designators, \
+         pr.status AS project_status, pr.stock_consumed AS stock_consumed \
          FROM bom_items bi JOIN projects pr ON pr.id = bi.project_id \
          WHERE bi.part_id IN (",
     );
@@ -195,10 +213,28 @@ pub async fn load_parts(
                 project_name: r.project_name.clone(),
                 qty: 0,
                 designators: Vec::new(),
+                project_status: r.project_status.clone(),
+                consumed: r.stock_consumed != 0,
             });
         acc.qty += r.qty;
         acc.designators.extend(parse_designators(&r.designators));
     }
+
+    // 3.5) 已占用量（一次批量聚合：active 且未扣减工程的 BOM 用量合计）
+    let mut qb = QueryBuilder::<Sqlite>::new(
+        "SELECT bi.part_id AS part_id, COALESCE(SUM(bi.qty), 0) AS qty \
+         FROM bom_items bi JOIN projects pr ON pr.id = bi.project_id \
+         WHERE pr.status = 'active' AND pr.stock_consumed = 0 AND bi.part_id IN (",
+    );
+    for (i, id) in unique_ids.iter().enumerate() {
+        if i > 0 {
+            qb.push(", ");
+        }
+        qb.push_bind(*id);
+    }
+    qb.push(") GROUP BY bi.part_id");
+    let reserved_rows: Vec<(i64, i64)> = qb.build_query_as().fetch_all(&mut *conn).await?;
+    let reserved_map: HashMap<i64, i64> = reserved_rows.into_iter().collect();
 
     // 4) 组装，按传入顺序输出
     let mut parts: HashMap<i64, Part> = HashMap::new();
@@ -217,11 +253,14 @@ pub async fn load_parts(
                             project_name: a.project_name,
                             qty: a.qty,
                             designators: a.designators.join(","),
+                            project_status: a.project_status,
+                            consumed: a.consumed,
                         }
                     })
                     .collect::<Vec<Usage>>()
             })
             .unwrap_or_default();
+        let reserved_qty = reserved_map.get(&id).copied().unwrap_or(0);
         parts.insert(
             id,
             Part {
@@ -236,6 +275,9 @@ pub async fn load_parts(
                 supplier_part: row.supplier_part,
                 description: row.description,
                 datasheet_url: row.datasheet_url,
+                stock_qty: row.stock_qty,
+                reserved_qty,
+                available_qty: row.stock_qty - reserved_qty,
                 attributes,
                 usage,
                 created_at: row.created_at,
@@ -273,6 +315,25 @@ pub enum PartSort {
     Manufacturer,
     SupplierPart,
     UsageCount,
+    /// 可用量（现有库存 − 已占用），可为负。
+    Available,
+    /// 现有库存。
+    Stock,
+    /// 已占用量（所有 active 且未扣减工程的 BOM 用量合计）。
+    Reserved,
+}
+
+/// 库存状态筛选（GET /api/parts?stock=...）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StockFilter {
+    /// 可用量 > 0（有可用库存）。
+    In,
+    /// 可用量 <= 0 且现有库存 > 0（库存被占满/超占，需要补货）。
+    Low,
+    /// 现有库存 = 0（缺货）。
+    Out,
+    /// 可用量 < 0（已被工程占用超过现有库存，即超占用）。
+    Over,
 }
 
 /// GET /api/parts 的查询条件（由路由层解析查询串后传入）。
@@ -283,6 +344,8 @@ pub struct PartListQuery {
     pub manufacturers: Vec<String>,
     pub packages: Vec<String>,
     pub project_id: Option<i64>,
+    /// 库存状态筛选。
+    pub stock: Option<StockFilter>,
     /// 只返回未被任何工程使用的物料（与 used_only 互斥，优先本项）。
     pub unused_only: bool,
     /// 只返回被工程使用的物料。
@@ -304,6 +367,7 @@ impl Default for PartListQuery {
             manufacturers: Vec::new(),
             packages: Vec::new(),
             project_id: None,
+            stock: None,
             unused_only: false,
             used_only: false,
             attr_filters: Vec::new(),
@@ -619,6 +683,24 @@ fn push_part_filters(
             .push(")");
     }
 
+    if let Some(stock) = q.stock {
+        next_cond!();
+        match stock {
+            StockFilter::In => {
+                qb.push(AVAILABLE_SQL).push(" > 0");
+            }
+            StockFilter::Low => {
+                qb.push(AVAILABLE_SQL).push(" <= 0 AND p.stock_qty > 0");
+            }
+            StockFilter::Out => {
+                qb.push("p.stock_qty = 0");
+            }
+            StockFilter::Over => {
+                qb.push(AVAILABLE_SQL).push(" < 0");
+            }
+        }
+    }
+
     if q.unused_only {
         next_cond!();
         qb.push("NOT EXISTS (SELECT 1 FROM bom_items bi WHERE bi.part_id = p.id)");
@@ -673,6 +755,26 @@ fn push_order(qb: &mut QueryBuilder<'_, Sqlite>, sort: PartSort, desc: bool) {
             .push(dir)
             .push(", p.id ")
             .push(dir);
+        }
+        PartSort::Available => {
+            qb.push(AVAILABLE_SQL)
+                .push(" ")
+                .push(dir)
+                .push(", p.id ")
+                .push(dir);
+        }
+        PartSort::Stock => {
+            qb.push("p.stock_qty ")
+                .push(dir)
+                .push(", p.id ")
+                .push(dir);
+        }
+        PartSort::Reserved => {
+            qb.push(RESERVED_SQL)
+                .push(" ")
+                .push(dir)
+                .push(", p.id ")
+                .push(dir);
         }
     }
 }
@@ -839,9 +941,19 @@ pub async fn find_or_create_part(
     let supplier_part = normalize_supplier_part(input.supplier_part.as_deref().unwrap_or(""));
     let description = trim_to_string(input.description.as_deref());
     let datasheet_url = trim_to_string(input.datasheet_url.as_deref());
+    let stock_qty = input.stock_qty.unwrap_or(0);
 
     if value.is_empty() && mpn.is_empty() && supplier_part.is_empty() {
         return Err(empty_part_error());
+    }
+    if !(0..=crate::repo::stock::MAX_STOCK_QTY).contains(&stock_qty) {
+        return Err(AppError::bad_request(
+            "INVALID_STOCK",
+            format!(
+                "库存数量必须在 0 到 {} 之间",
+                crate::repo::stock::MAX_STOCK_QTY
+            ),
+        ));
     }
 
     // 2) 分类
@@ -874,6 +986,7 @@ pub async fn find_or_create_part(
         supplier_part,
         description,
         datasheet_url,
+        stock_qty,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -893,8 +1006,8 @@ pub async fn find_or_create_part(
         let now = now_iso();
         let res = sqlx::query(
             "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, \
-             supplier, supplier_part, description, datasheet_url, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             supplier, supplier_part, description, datasheet_url, stock_qty, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&incoming.dedupe_key)
         .bind(incoming.category_id)
@@ -906,6 +1019,7 @@ pub async fn find_or_create_part(
         .bind(&incoming.supplier_part)
         .bind(&incoming.description)
         .bind(&incoming.datasheet_url)
+        .bind(incoming.stock_qty)
         .bind(&now)
         .bind(&now)
         .execute(&mut *conn)
@@ -936,6 +1050,21 @@ pub async fn create_part(
 ) -> Result<PartSaveResponse, AppError> {
     let mut tx = pool.begin().await?;
     let (id, reused) = find_or_create_part(&mut tx, input).await?;
+    // 新建物料时若填写了初始库存，补写一条 set 流水（复用已有物料时不改库存）。
+    let initial_stock = input.stock_qty.unwrap_or(0);
+    if !reused && initial_stock > 0 {
+        let batch_id = uuid::Uuid::new_v4().to_string();
+        crate::repo::stock::write_movement(
+            &mut tx,
+            &batch_id,
+            id,
+            None,
+            initial_stock,
+            "set",
+            "初始库存",
+        )
+        .await?;
+    }
     tx.commit().await?;
     let mut conn = pool.acquire().await?;
     let part = load_part(&mut conn, id)
@@ -983,6 +1112,21 @@ pub async fn update_part(
     if let Some(v) = &input.datasheet_url {
         core.datasheet_url = v.trim().to_string();
     }
+    let old_stock = core.stock_qty;
+    let mut stock_delta: i64 = 0;
+    if let Some(q) = input.stock_qty {
+        if !(0..=crate::repo::stock::MAX_STOCK_QTY).contains(&q) {
+            return Err(AppError::bad_request(
+                "INVALID_STOCK",
+                format!(
+                    "库存数量必须在 0 到 {} 之间",
+                    crate::repo::stock::MAX_STOCK_QTY
+                ),
+            ));
+        }
+        core.stock_qty = q;
+        stock_delta = q - old_stock;
+    }
     if let Some(cid) = input.category_id {
         crate::repo::categories::ensure_exists(&mut tx, cid).await?;
         core.category_id = cid;
@@ -1020,7 +1164,7 @@ pub async fn update_part(
     let res = sqlx::query(
         "UPDATE parts SET dedupe_key = ?, category_id = ?, value = ?, package = ?, mpn = ?, \
          manufacturer = ?, supplier = ?, supplier_part = ?, description = ?, datasheet_url = ?, \
-         updated_at = ? WHERE id = ?",
+         stock_qty = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&new_key)
     .bind(core.category_id)
@@ -1032,6 +1176,7 @@ pub async fn update_part(
     .bind(&core.supplier_part)
     .bind(&core.description)
     .bind(&core.datasheet_url)
+    .bind(core.stock_qty)
     .bind(&now)
     .bind(id)
     .execute(&mut *tx)
@@ -1047,6 +1192,20 @@ pub async fn update_part(
             return Err(duplicate_part_error(existing_id.unwrap_or(0)));
         }
         return Err(AppError::from(err));
+    }
+
+    if stock_delta != 0 {
+        let batch_id = uuid::Uuid::new_v4().to_string();
+        crate::repo::stock::write_movement(
+            &mut tx,
+            &batch_id,
+            id,
+            None,
+            stock_delta,
+            "set",
+            "编辑物料时调整库存",
+        )
+        .await?;
     }
 
     crate::repo::attributes::apply_attribute_changes(&mut tx, id, &resolved_attrs).await?;

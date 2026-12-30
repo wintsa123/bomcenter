@@ -5,12 +5,15 @@
 //! 接收 `&mut SqliteConnection`，由调用方在事务中组合。
 
 pub mod attributes;
+pub mod assets;
 pub mod categories;
 pub mod facets;
 pub mod items;
 pub mod parts;
 pub mod projects;
 pub mod query;
+pub mod settings;
+pub mod stock;
 
 /// 判断 sqlx 错误是否为唯一约束冲突（UNIQUE constraint failed）。
 pub fn is_unique_violation(err: &sqlx::Error) -> bool {

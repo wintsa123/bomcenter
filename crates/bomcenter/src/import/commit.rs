@@ -419,6 +419,12 @@ async fn setup_project(
             if name.is_empty() || name.chars().count() > staging::MAX_PROJECT_NAME_LEN {
                 return Err(invalid_project_name());
             }
+            // 「导入为草稿」：仅新建模式生效；草稿工程不占用库存。
+            let status = if req.as_draft.unwrap_or(false) {
+                "draft"
+            } else {
+                "active"
+            };
             // projects.name 列带 COLLATE NOCASE，按列排序规则做不区分大小写的同名检查。
             if let Some(existing_id) =
                 sqlx::query_scalar::<_, i64>("SELECT id FROM projects WHERE name = ?")
@@ -433,12 +439,13 @@ async fn setup_project(
                 .with_details(serde_json::json!({ "existing_project_id": existing_id })));
             }
             let result = sqlx::query(
-                "INSERT INTO projects (name, description, source_type, source_file, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO projects (name, description, source_type, source_file, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(name)
             .bind(description)
             .bind(source_type)
             .bind(source_file)
+            .bind(status)
             .bind(&now)
             .bind(&now)
             .execute(&mut **tx)
@@ -448,6 +455,7 @@ async fn setup_project(
         ImportMode::Replace => {
             let target = require_target_project(req.target_project_id, &req.mode)?;
             let (id, name) = load_project(tx, target).await?;
+            crate::repo::projects::ensure_not_consumed(&mut **tx, id).await?;
             let removed = sqlx::query("DELETE FROM bom_items WHERE project_id = ?")
                 .bind(id)
                 .execute(&mut **tx)
@@ -469,6 +477,7 @@ async fn setup_project(
         ImportMode::Merge => {
             let target = require_target_project(req.target_project_id, &req.mode)?;
             let (id, name) = load_project(tx, target).await?;
+            crate::repo::projects::ensure_not_consumed(&mut **tx, id).await?;
             sqlx::query(
                 "UPDATE projects SET source_type = ?, source_file = ?, description = CASE WHEN ? <> '' THEN ? ELSE description END, updated_at = ? WHERE id = ?",
             )
@@ -770,6 +779,41 @@ pub async fn commit_import(
     )
     .await?;
 
+    // 工程图片资产：replace 先清空旧资产；create 写入；merge 同 doc_uuid 替换、否则追加。
+    let assets_saved: i64 = if staged.assets.is_empty() {
+        0
+    } else {
+        if matches!(req.mode, ImportMode::Replace) {
+            crate::repo::assets::delete_assets_for_project(&mut tx, project_id).await?;
+        }
+        let mut saved: i64 = 0;
+        for meta in &staged.assets {
+            let Some(data) = staging::load_asset_blob(cfg, &req.token, &meta.key) else {
+                continue;
+            };
+            let new_asset = crate::repo::assets::NewAsset {
+                kind: meta.kind.clone(),
+                name: meta.name.clone(),
+                doc_uuid: meta.doc_uuid.clone(),
+                mime: meta.mime.clone(),
+                width: meta.width,
+                height: meta.height,
+                data,
+            };
+            match req.mode {
+                ImportMode::Create | ImportMode::Replace => {
+                    crate::repo::assets::insert_asset(&mut tx, project_id, &new_asset).await?;
+                }
+                ImportMode::Merge => {
+                    crate::repo::assets::upsert_asset_by_doc_uuid(&mut tx, project_id, &new_asset)
+                        .await?;
+                }
+            }
+            saved += 1;
+        }
+        saved
+    };
+
     let mut designator_union: HashSet<String> = HashSet::new();
     let mut total_qty: i64 = 0;
     for line in &lines {
@@ -802,6 +846,7 @@ pub async fn commit_import(
         lines_removed,
         designator_count,
         total_qty,
+        assets_saved,
         warnings,
     })
 }

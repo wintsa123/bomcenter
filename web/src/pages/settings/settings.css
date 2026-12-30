@@ -1,4 +1,4 @@
-/* 分类与属性设置页局部样式。 */
+/* 设置页局部样式（分类 / 属性 / 常规 / MCP 接入 / 库存规则）。 */
 
 .settings-panel {
   padding: 8px 16px 16px;
@@ -26,9 +26,452 @@
   color: #64748b;
   font-size: 13px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .settings-key {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
   font-size: 12px;
+}
+
+/* ---------- 通用区块 ---------- */
+.settings-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px dashed #e5e9f0;
+  min-width: 0;
+}
+
+.settings-section-first {
+  margin-top: 12px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.settings-section-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: #0f172a;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.settings-section-count {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.settings-loading {
+  padding: 32px 0;
+  text-align: center;
+}
+
+.settings-inline-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.settings-alert {
+  margin-bottom: 12px;
+}
+
+.settings-alert .ant-alert-description {
+  overflow-wrap: anywhere;
+}
+
+.settings-hint {
+  margin-bottom: 10px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.settings-field-hint code,
+.settings-hint code,
+.settings-token-hint code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #334155;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 常规 ---------- */
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 520px;
+}
+
+.settings-field-label {
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-field-hint {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.settings-site-name-row {
+  width: 100%;
+  max-width: 440px;
+}
+
+.settings-descriptions {
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.settings-descriptions .ant-descriptions-item-label {
+  white-space: nowrap;
+}
+
+.settings-descriptions .ant-descriptions-view {
+  overflow-x: auto;
+}
+
+/* ---------- MCP 开关 ---------- */
+.settings-switch-wrap {
+  flex: 0 0 auto;
+  padding-top: 2px;
+}
+
+.settings-switch-label {
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---------- 令牌 / 端点 ---------- */
+.settings-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.settings-token-display {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid #e5e9f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.settings-token-display.is-empty {
+  color: #94a3b8;
+}
+
+.settings-token-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.settings-token-hint {
+  margin-top: 10px;
+}
+
+.settings-endpoint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+
+.settings-endpoint {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid #e5e9f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #1d4ed8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 接入样例与代码块 ---------- */
+.settings-sample {
+  margin-bottom: 12px;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.settings-sample-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px 0;
+}
+
+.settings-sample-titles {
+  min-width: 0;
+}
+
+.settings-sample-title {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.settings-sample-hint {
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.settings-code {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre;
+  -webkit-overflow-scrolling: touch;
+}
+
+.settings-code code {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  white-space: inherit;
+}
+
+.settings-code.is-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.settings-sample .settings-code {
+  margin: 8px 12px 12px;
+}
+
+/* ---------- 工具清单 ---------- */
+.settings-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.settings-tool {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.settings-tool-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.settings-tool-name {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.settings-tool-desc {
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.settings-tool-schema {
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.settings-tool-schema > summary {
+  color: #64748b;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-tool-schema > summary:hover {
+  color: #2563eb;
+}
+
+.settings-tool-schema .settings-code {
+  margin-top: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 11px;
+}
+
+/* ---------- 库存规则 ---------- */
+.settings-stock-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.settings-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.settings-stat .k {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.settings-stat .v {
+  color: #0f172a;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-stat .v.is-warn {
+  color: #b45309;
+}
+
+.settings-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.settings-rule-card {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.settings-rule-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.settings-rule-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #eef2f7;
+  color: #334155;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 11px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.settings-rule-desc {
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 640px) {
+  .settings-panel {
+    padding: 8px 10px 12px;
+  }
+
+  .settings-panel-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .settings-rules-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-sample-head {
+    flex-wrap: wrap;
+  }
+
+  .settings-sample-head > .ant-btn {
+    margin-left: auto;
+  }
+
+  .settings-field {
+    max-width: none;
+  }
+
+  .settings-site-name-row {
+    max-width: none;
+  }
+
+  .settings-descriptions .ant-descriptions-item-label {
+    white-space: normal;
+  }
 }

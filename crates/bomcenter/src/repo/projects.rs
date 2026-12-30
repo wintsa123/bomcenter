@@ -19,6 +19,10 @@ pub struct ProjectSummaryRow {
     pub description: String,
     pub source_type: String,
     pub source_file: String,
+    pub status: String,
+    pub stock_consumed: i64,
+    pub consumed_at: Option<String>,
+    pub asset_count: i64,
     pub line_count: i64,
     pub part_count: i64,
     pub total_qty: i64,
@@ -35,6 +39,11 @@ impl From<ProjectSummaryRow> for ProjectSummary {
             description: r.description,
             source_type: r.source_type,
             source_file: r.source_file,
+            status: r.status,
+            stock_consumed: r.stock_consumed != 0,
+            consumed_at: r.consumed_at,
+            asset_count: r.asset_count,
+            shortage_count: 0,
             line_count: r.line_count,
             part_count: r.part_count,
             total_qty: r.total_qty,
@@ -47,7 +56,8 @@ impl From<ProjectSummaryRow> for ProjectSummary {
 
 /// 工程汇总的公共 SELECT 前缀（FROM + LEFT JOIN，不含 WHERE/GROUP BY）。
 const PROJECT_SUMMARY_SELECT: &str = "SELECT pr.id, pr.name, pr.description, pr.source_type, \
-     pr.source_file, pr.created_at, pr.updated_at, \
+     pr.source_file, pr.status, pr.stock_consumed, pr.consumed_at, pr.created_at, pr.updated_at, \
+     (SELECT COUNT(*) FROM project_assets pa WHERE pa.project_id = pr.id) AS asset_count, \
      COUNT(bi.id) AS line_count, \
      COUNT(DISTINCT bi.part_id) AS part_count, \
      COALESCE(SUM(bi.qty), 0) AS total_qty, \
@@ -64,7 +74,9 @@ pub async fn list_projects(
         "{PROJECT_SUMMARY_SELECT} GROUP BY pr.id ORDER BY pr.updated_at DESC, pr.id DESC"
     );
     let rows: Vec<ProjectSummaryRow> = sqlx::query_as(&sql).fetch_all(&mut *conn).await?;
-    Ok(rows.into_iter().map(ProjectSummary::from).collect())
+    let mut projects: Vec<ProjectSummary> = rows.into_iter().map(ProjectSummary::from).collect();
+    fill_shortage_counts(conn, &mut projects).await?;
+    Ok(projects)
 }
 
 /// 读取单个工程汇总；不存在返回 None。
@@ -77,7 +89,88 @@ pub async fn get_project_summary(
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
-    Ok(row.map(ProjectSummary::from))
+    let Some(row) = row else { return Ok(None) };
+    let mut projects = vec![ProjectSummary::from(row)];
+    fill_shortage_counts(conn, &mut projects).await?;
+    Ok(projects.pop())
+}
+
+/// 统计未扣减工程的缺料行数。
+///
+/// - 正式（active）且未扣减：缺料行 = 可用量 < 0 的行（可用量已扣除本工程自己的占用）；
+/// - 草稿（draft）：缺料行 = BOM 行用量 > 当前可用量的行（草稿不占库存，仅做可装配性提示）；
+/// - 已扣减：缺料行恒为 0。
+async fn fill_shortage_counts(
+    conn: &mut SqliteConnection,
+    projects: &mut [ProjectSummary],
+) -> Result<(), AppError> {
+    if projects.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(i64, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT pr.id AS project_id, pr.status AS status, bi.qty AS item_qty, p.stock_qty AS stock_qty, \
+         (SELECT COALESCE(SUM(bi2.qty), 0) FROM bom_items bi2 \
+          JOIN projects pr2 ON pr2.id = bi2.project_id \
+          WHERE bi2.part_id = p.id AND pr2.status = 'active' AND pr2.stock_consumed = 0) AS reserved_qty \
+         FROM projects pr \
+         JOIN bom_items bi ON bi.project_id = pr.id \
+         JOIN parts p ON p.id = bi.part_id \
+         WHERE pr.stock_consumed = 0",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut counts: HashMap<i64, i64> = HashMap::new();
+    for (project_id, status, item_qty, stock_qty, reserved_qty) in rows {
+        let available = stock_qty - reserved_qty;
+        let is_short = if status == "active" {
+            available < 0
+        } else {
+            item_qty > available
+        };
+        if is_short {
+            *counts.entry(project_id).or_insert(0) += 1;
+        }
+    }
+    for p in projects.iter_mut() {
+        p.shortage_count = if p.stock_consumed {
+            0
+        } else {
+            counts.get(&p.id).copied().unwrap_or(0)
+        };
+    }
+    Ok(())
+}
+
+/// 校验工程状态取值（`active` | `draft`）；None 时默认 `active`。
+pub fn normalize_project_status(raw: Option<&str>) -> Result<&'static str, AppError> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("active") => Ok("active"),
+        Some("draft") => Ok("draft"),
+        Some(other) => Err(AppError::bad_request(
+            "INVALID_PROJECT_STATUS",
+            format!("工程状态只能是 active 或 draft，收到：{other}"),
+        )),
+    }
+}
+
+/// 已装配扣减库存的工程禁止修改 BOM（返回 409 `PROJECT_CONSUMED`）。
+pub async fn ensure_not_consumed(conn: &mut SqliteConnection, id: i64) -> Result<(), AppError> {
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT stock_consumed, name FROM projects WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    match row {
+        None => Err(AppError::not_found_code(
+            "PROJECT_NOT_FOUND",
+            format!("工程不存在：{id}"),
+        )),
+        Some((consumed, name)) if consumed != 0 => Err(AppError::conflict(
+            "PROJECT_CONSUMED",
+            format!("工程「{name}」已装配扣减库存，BOM 已锁定；如需修改请先撤销扣减"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// 确保工程存在，否则 404 `PROJECT_NOT_FOUND`。
@@ -164,17 +257,19 @@ pub async fn create_project(
         .map(str::trim)
         .unwrap_or("")
         .to_string();
+    let status = normalize_project_status(input.status.as_deref())?;
     let mut tx = pool.begin().await?;
     if let Some(existing) = find_project_by_name(&mut tx, &name, None).await? {
         return Err(project_name_exists_error(&name, existing));
     }
     let now = now_iso();
     let res = sqlx::query(
-        "INSERT INTO projects (name, description, source_type, source_file, created_at, updated_at) \
-         VALUES (?, ?, 'manual', '', ?, ?)",
+        "INSERT INTO projects (name, description, source_type, source_file, status, created_at, updated_at) \
+         VALUES (?, ?, 'manual', '', ?, ?, ?)",
     )
     .bind(&name)
     .bind(&description)
+    .bind(status)
     .bind(&now)
     .bind(&now)
     .execute(&mut *tx)
@@ -202,12 +297,12 @@ pub async fn update_project(
     input: &ProjectPatch,
 ) -> Result<ProjectSummary, AppError> {
     let mut tx = pool.begin().await?;
-    let existing: Option<(String, String)> =
-        sqlx::query_as("SELECT name, description FROM projects WHERE id = ?")
+    let existing: Option<(String, String, String, i64)> =
+        sqlx::query_as("SELECT name, description, status, stock_consumed FROM projects WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((old_name, old_description)) = existing else {
+    let Some((old_name, old_description, old_status, stock_consumed)) = existing else {
         return Err(AppError::not_found_code(
             "PROJECT_NOT_FOUND",
             format!("工程不存在：{id}"),
@@ -228,12 +323,26 @@ pub async fn update_project(
         Some(d) => d.trim().to_string(),
         None => old_description,
     };
+    let status = match &input.status {
+        Some(raw) => {
+            let next = normalize_project_status(Some(raw.as_str()))?;
+            if stock_consumed != 0 && next != old_status {
+                return Err(AppError::conflict(
+                    "PROJECT_CONSUMED",
+                    "该工程已装配扣减库存，不能切换状态；如需调整请先撤销扣减",
+                ));
+            }
+            next.to_string()
+        }
+        None => old_status,
+    };
     let now = now_iso();
     let res = sqlx::query(
-        "UPDATE projects SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET name = ?, description = ?, status = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&name)
     .bind(&description)
+    .bind(&status)
     .bind(&now)
     .bind(id)
     .execute(&mut *tx)
@@ -364,5 +473,10 @@ pub async fn load_project_detail(
             part,
         });
     }
-    Ok(ProjectDetail { project, items })
+    let assets = crate::repo::assets::list_asset_meta(conn, project_id).await?;
+    Ok(ProjectDetail {
+        project,
+        items,
+        assets,
+    })
 }

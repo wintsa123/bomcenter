@@ -1,14 +1,19 @@
-//! 工程路由：GET/POST /projects，GET/PATCH/DELETE /projects/{id}。
+//! 工程路由：GET/POST /projects，GET/PATCH/DELETE /projects/{id}，
+//! POST /projects/{id}/consume，POST /projects/{id}/unconsume。
 
-use crate::api_types::{ProjectCreate, ProjectDetail, ProjectPatch, ProjectSummary};
+use crate::api_types::{
+    ConsumeRequest, ConsumeResponse, ProjectCreate, ProjectDetail, ProjectPatch, ProjectSummary,
+    UnconsumeResponse,
+};
 use crate::error::AppError;
 use crate::repo;
 use crate::repo::query::parse_json;
 use crate::state::AppState;
+use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 
 pub fn router() -> Router<AppState> {
@@ -18,6 +23,8 @@ pub fn router() -> Router<AppState> {
             "/projects/{id}",
             get(get_project).patch(update_project).delete(delete_project),
         )
+        .route("/projects/{id}/consume", post(consume_project))
+        .route("/projects/{id}/unconsume", post(unconsume_project))
 }
 
 /// GET /api/projects：按 updated_at desc, id desc 返回 JSON 数组。
@@ -66,4 +73,40 @@ async fn delete_project(
     let id = repo::query::parse_path_id(&id, "工程")?;
     repo::projects::delete_project(&state.db, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 解析可选 JSON 请求体（空 body 视为 `{}`）。
+fn parse_optional_body<T: serde::de::DeserializeOwned + Default>(
+    body: &Bytes,
+) -> Result<T, AppError> {
+    if body.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_slice::<T>(body)
+        .map_err(|e| AppError::bad_request("INVALID_JSON", format!("请求体不是合法的 JSON：{e}")))
+}
+
+/// POST /api/projects/{id}/consume：按 BOM 扣减库存。
+///
+/// 请求体 `{allow_negative?: bool, note?: string}`（可省略）；库存不足且未允许负库存时返回
+/// 409 `INSUFFICIENT_STOCK`，`details.shortages` 列出每种缺料物料的缺口。
+async fn consume_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<ConsumeResponse>, AppError> {
+    let id = repo::query::parse_path_id(&id, "工程")?;
+    let req: ConsumeRequest = parse_optional_body(&body)?;
+    let resp = repo::stock::consume_project(&state.db, id, &req).await?;
+    Ok(Json(resp))
+}
+
+/// POST /api/projects/{id}/unconsume：撤销最近一次装配扣减并恢复库存。
+async fn unconsume_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<UnconsumeResponse>, AppError> {
+    let id = repo::query::parse_path_id(&id, "工程")?;
+    let resp = repo::stock::unconsume_project(&state.db, id).await?;
+    Ok(Json(resp))
 }

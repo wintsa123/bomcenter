@@ -6,6 +6,7 @@ pub mod db;
 pub mod domain;
 pub mod error;
 pub mod import;
+pub mod mcp;
 pub mod repo;
 pub mod routes;
 pub mod state;
@@ -20,6 +21,7 @@ pub fn build_app(state: AppState) -> Router {
     let api = routes::api_router();
     let full = Router::new()
         .nest("/api", api)
+        .merge(routes::mcp::router())
         .route("/", get(static_files::serve_index))
         .route("/{*path}", get(static_files::serve_static))
         .with_state(state.clone());

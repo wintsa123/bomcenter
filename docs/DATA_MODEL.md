@@ -61,6 +61,7 @@ projects 1 ──── N bom_items N ──── 1 parts（同一物料可在�
 | `supplier_part` | TEXT | NOT NULL DEFAULT '' | 供应商料号（立创料号，保存前去空白并转大写） |
 | `description` | TEXT | NOT NULL DEFAULT '' | 描述 |
 | `datasheet_url` | TEXT | NOT NULL DEFAULT '' | 数据手册链接 |
+| `stock_qty` | INTEGER | NOT NULL DEFAULT 0 CHECK (`stock_qty >= 0`) | **现有库存**（手头实物数量，0 ~ 1 000 000 000）。只能通过库存调整（`PUT /api/parts/{id}/stock`、`PATCH /api/parts/{id}` 的 `stock_qty`）或装配扣减/撤销改变；应用层拒绝设为负数（`400 INVALID_STOCK`）。0.2.0 新增 |
 | `created_at` / `updated_at` | TEXT | NOT NULL DEFAULT now | 应用层在每次修改时刷新 `updated_at` |
 
 索引：`ix_parts_category(category_id)`、`ix_parts_manufacturer(manufacturer)`、`ix_parts_mpn(mpn)`；另有 `dedupe_key` 唯一约束自带的索引。
@@ -106,6 +107,9 @@ projects 1 ──── N bom_items N ──── 1 parts（同一物料可在�
 | `description` | TEXT | NOT NULL DEFAULT '' | 描述 |
 | `source_type` | TEXT | NOT NULL DEFAULT 'manual' | 来源：手工新建为 `manual`；导入时记录检测到的来源/格式（如 `csv`、`xlsx`、`jlc_epro2` 等，见 [IMPORT_FORMATS.md](IMPORT_FORMATS.md)） |
 | `source_file` | TEXT | NOT NULL DEFAULT '' | 导入时的原始文件名（手工新建为空） |
+| `status` | TEXT | NOT NULL DEFAULT 'active' CHECK (`status` IN ('active','draft')) | **工程状态**：`active` 正式/待装配，`draft` 草稿。草稿不占用库存、不参与缺料占用；可随时转正式。0.2.0 新增 |
+| `stock_consumed` | INTEGER | NOT NULL DEFAULT 0 CHECK (`stock_consumed` IN (0,1)) | 是否已装配扣减库存。为 1 时 BOM 锁定（禁止增删改行/换料/导入 replace/merge/改状态），且该工程不再占用库存。0.2.0 新增 |
+| `consumed_at` | TEXT | NULL | 最近一次装配扣减时间（ISO 8601 UTC）；未扣减为 NULL。0.2.0 新增 |
 | `created_at` / `updated_at` | TEXT | NOT NULL DEFAULT now | 每次 BOM 行增删改、工程改名/改描述都会刷新 `updated_at` |
 
 ### 2.6 `bom_items` — 工程 BOM 行
@@ -130,7 +134,51 @@ projects 1 ──── N bom_items N ──── 1 parts（同一物料可在�
 - `qty` 与位号个数**不强制相等**：数量可由用户直接修改或由导入时的数量列决定（导入的 `QTY_MISMATCH` 只是警告，以数量列为准）。
 - 删除物料时若仍被 BOM 行引用：默认 409 `PART_IN_USE`；`DELETE /api/parts/{id}?force=true` 会先删除其全部 BOM 行再删物料。
 
-### 2.7 `_sqlx_migrations`
+### 2.7 `stock_movements` — 库存流水（0.2.0 新增）
+
+| 列 | 类型 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `id` | INTEGER | PK AUTOINCREMENT | |
+| `batch_id` | TEXT | NOT NULL | 同一批扣减/撤销共享的批次 id（UUID） |
+| `part_id` | INTEGER | NOT NULL REFERENCES `parts(id)` ON DELETE CASCADE | |
+| `project_id` | INTEGER | NULL REFERENCES `projects(id)` ON DELETE SET NULL | `consume`/`unconsume` 指向工程；`set`/`adjust` 为 NULL |
+| `delta` | INTEGER | NOT NULL | 库存变化量：正数入库/恢复，负数出库/扣减 |
+| `kind` | TEXT | NOT NULL CHECK (`kind` IN ('set','adjust','consume','unconsume')) | `set` 设为绝对值、`adjust` 增减、`consume` 装配扣减、`unconsume` 撤销扣减 |
+| `note` | TEXT | NOT NULL DEFAULT '' | 备注 |
+| `created_at` | TEXT | NOT NULL | ISO 8601 UTC |
+
+索引：`ix_stock_movements_part(part_id, id DESC)`、`ix_stock_movements_batch(batch_id)`、`ix_stock_movements_project(project_id, id DESC)`。
+
+不变量：流水只增不改不删；`parts.stock_qty` 的变化与流水一一对应（每次扣减/撤销一个物料一条流水）；`unconsume` 按该工程最近一个 `consume` 批次反向恢复。
+
+### 2.8 `settings` — 设置（0.2.0 新增）
+
+| 列 | 类型 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `key` | TEXT | PK | 设置键：`site_name`、`mcp_enabled`、`mcp_token` |
+| `value` | TEXT | NOT NULL | 值（`site_name` 文本 1~60 字符；`mcp_enabled` 为 `"0"`/`"1"`；`mcp_token` 为 `bom_mcp_` + 32 位小写十六进制，未生成时为空串） |
+| `updated_at` | TEXT | NOT NULL | ISO 8601 UTC |
+
+默认值：`site_name` = `BOM 配件库`，`mcp_enabled` = `0`，`mcp_token` = `""`（**不会自动生成**；需在设置页或 `POST /api/settings/mcp-token/rotate` 主动生成）。`mcp_token` 轮换后旧令牌立即失效。
+
+### 2.9 `project_assets` — 工程图片资产（0.2.0 新增）
+
+| 列 | 类型 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `id` | INTEGER | PK AUTOINCREMENT | |
+| `project_id` | INTEGER | NOT NULL REFERENCES `projects(id)` ON DELETE CASCADE | |
+| `kind` | TEXT | NOT NULL | `schematic`（原理图页）\| `pcb`（PCB 预览）\| `panel` \| `other` |
+| `name` | TEXT | NOT NULL | 显示名（嘉立创文档标题，如 `P1`、`PCB1`） |
+| `doc_uuid` | TEXT | NOT NULL DEFAULT '' | 嘉立创文档 UUID（`IMAGE/<uuid>.<ext>` 的文件名主体）；合并导入时按它覆盖同名资产 |
+| `mime` | TEXT | NOT NULL | `image/webp` \| `image/png` \| `image/jpeg` |
+| `width` / `height` | INTEGER | NULL | 图片像素尺寸（解析失败为 NULL） |
+| `byte_size` | INTEGER | NOT NULL | 图片字节数 |
+| `data` | BLOB | NOT NULL | 图片原始字节（单张 ≤ 2MB、合计 ≤ 12MB、最多 30 张，超限跳过） |
+| `created_at` | TEXT | NOT NULL | ISO 8601 UTC |
+
+索引：`ix_project_assets_project(project_id, id)`。列表接口（`GET /api/projects/{id}`）只返回元数据（`ProjectAssetMeta`），不读 `data`；图片字节由 `GET /api/projects/{id}/assets/{asset_id}` 单独返回。删除工程级联删除其资产。
+
+### 2.10 `_sqlx_migrations`
 
 SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` 等），由 SQLx 自动维护，不需要手工操作。
 
@@ -402,10 +450,15 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 | 删除分类 | 分类下仍有物料 → 409 `CATEGORY_IN_USE`（`details.part_count`）；否则删除，204 |
 | 删除属性定义 | 级联删除所有物料的该属性值，204 |
 | 删除物料 | 被 BOM 行引用且 `force` 不为真 → 409 `PART_IN_USE`（`details.projects: [{project_id, project_name, qty}]`，按工程聚合）；`force=true` 时删除其全部 BOM 行（并刷新这些工程的 `updated_at`）后再删物料及其属性值，204 |
-| 删除工程 | 删除其全部 BOM 行后删除工程；物料保留；204 |
+| 删除工程 | 删除其全部 BOM 行后删除工程；物料保留；**已扣减库存的工程不会自动返还库存**（需先撤销扣减），204 |
 | 工程改名 / 新建 | 名称大小写不敏感唯一；重名 → 409 `PROJECT_NAME_EXISTS`（`details.existing_project_id`）；空名 → 400 `PROJECT_NAME_REQUIRED`；超过 100 字符 → 400 `PROJECT_NAME_TOO_LONG` |
 | 分类名 | trim 后不能为空（400 `CATEGORY_NAME_REQUIRED`）；重名 → 409 `CATEGORY_NAME_EXISTS`（`details.existing_id`） |
 | 属性 key | 只允许字母数字下划线（400 `INVALID_ATTRIBUTE_KEY`）；重名 → 409 `ATTRIBUTE_KEY_EXISTS`（`details.key`）；`data_type` 只允许 `text`/`number`（400 `INVALID_DATA_TYPE`）；属性名不能为空（400 `ATTRIBUTE_LABEL_REQUIRED`） |
+| 修改已扣减工程 | 改 BOM 行（增/改/删/换料）、导入 `replace`/`merge`、改 `status` → 409 `PROJECT_CONSUMED`（先 `POST /api/projects/{id}/unconsume`） |
+| 装配扣减 | 草稿工程 → 409 `PROJECT_DRAFT`；已扣减 → 409 `PROJECT_CONSUMED`；空 BOM → 400 `EMPTY_BOM`；库存不足且 `allow_negative=false` → 409 `INSUFFICIENT_STOCK`（`details.shortages`），事务回滚不部分扣减 |
+| 撤销扣减 | 未扣减 → 409 `PROJECT_NOT_CONSUMED`；找不到扣减批次 → 409 `CONSUME_BATCH_NOT_FOUND` |
+| 库存调整 | `qty` 越界 → 400 `INVALID_STOCK`；`delta` 导致负数 → 400 `INVALID_STOCK`（`details: {stock_qty, delta}`）；`qty`/`delta` 同时给或都不给、`delta=0` → 400 `INVALID_STOCK_UPDATE` |
+| 工程图片资产 | 单张 > 2MB、合计 > 12MB、超过 30 张：导入时**跳过**该图（不报错）；预览 token/key 非法 → 400 `INVALID_TOKEN` / `INVALID_ASSET_KEY`；资产不存在 → 404 `ASSET_NOT_FOUND` |
 
 ## 9. 读模型
 
@@ -415,7 +468,10 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 
 - `category_name`：分类表当前名称；
 - `attributes`：该物料的全部属性值，按 `(attribute_defs.sort_order, attribute_id)` 排序；每项含 `attribute_id`、`key`、`label`、`unit`、`data_type`、`value_text`、`value_num`；
-- `usage`：每个使用该物料的工程一行，按 `project_id` 升序；`qty` = 该工程中该物料所有 BOM 行数量之和（正常情况下至多一行），`designators` = 这些行位号合并去重自然排序后的字符串，`project_name` 为工程当前名称。
+- `usage`：每个使用该物料的工程一行，按 `project_id` 升序；`qty` = 该工程中该物料所有 BOM 行数量之和（正常情况下至多一行），`designators` = 这些行位号合并去重自然排序后的字符串，`project_name` 为工程当前名称，`project_status` 为工程状态（`active`/`draft`），`consumed` 表示该工程是否已扣减库存。
+- `stock_qty`：`parts.stock_qty`；
+- `reserved_qty`：已占用 = 所有 `status='active'` 且 `stock_consumed=0` 的工程中该物料 BOM 用量合计（`SUM(bom_items.qty)`，批量一次聚合查询，无 N+1）；
+- `available_qty` = `stock_qty - reserved_qty`（可为负，表示超占/缺料）。
 
 ### 9.2 `ProjectSummary`
 
@@ -426,12 +482,16 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 | `total_qty` | 数量合计（`COALESCE(SUM(qty), 0)`） |
 | `category_count` | 这些物料涉及的不同分类数（`COUNT(DISTINCT parts.category_id)`） |
 | `source_type` / `source_file` | 见 §2.5 |
+| `status` / `stock_consumed` / `consumed_at` | 见 §2.5 |
+| `asset_count` | 该工程 `project_assets` 行数（`COUNT`） |
+| `shortage_count` | 缺料行数：已扣减工程恒为 0；`active` 工程统计其 BOM 行中「对应物料全局 `available_qty < 0`」的行数（注意：被占满到 0 不算缺料）；`draft` 工程统计「本行 `qty > available_qty`」的行数。由 `fill_shortage_counts` 批量填充 |
 
 ### 9.3 `Stats` 与 `Facets`
 
 `GET /api/facets`（`repo::facets::build_facets`）每次基于全库实时聚合，不受 `/api/parts` 筛选条件影响：
 
 - `stats.parts` = 物料总数；`projects` = 工程总数；`bom_items` = BOM 行总数；`used_parts` = 出现在任意 BOM 行中的不同物料数；`unused_parts = parts - used_parts`。
+- `stats.total_stock` = `SUM(parts.stock_qty)`；`low_stock_parts` = 可用量 ≤ 0 的物料数；`draft_projects` = `status='draft'` 的工程数。
 - `categories`：全部分类（含 `part_count`），按 `sort_order, id`。
 - `manufacturers` / `packages`：非空值按出现次数降序、取值升序取前 **200** 个（`{value, count}`）。
 - `projects`：全部工程的 `{id, name}`，按名称 NOCASE 升序、id 升序。
@@ -444,6 +504,17 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 - 嘉立创工程类：`items` 为完整的分组后 BOM 行（不截断，前端可展示前 200 条）；`preview_rows` 为首次出现的若干行；`headers`/`mapping`/`sheets`/`sheet`/`header_row`/`attribute_columns` 为空或 `null`。
 - `stats`：`row_count`（归一化后的行数/分组前条数）、`groups`（按候选身份去重后的物料组数）、`designator_count`（去重后的位号总数）、`total_qty`（数量合计）。
 - 候选身份（`candidate_identity`）：`supplier_part` 非空 → `lcsc:<料号>`；否则 `mpn` 非空 → `mpn:<mpn>|<封装>`；否则 `value` 非空 → `val:<value>|<封装>|<厂商>`；否则 `solo:<行号>`（每行独立）。
+- `assets`（0.2.0）：嘉立创工程包内提取的图片元数据列表（`PreviewAsset {key, kind, name, doc_uuid, mime, width, height, byte_size}`），CSV/Excel 为空数组；图片字节通过 `GET /api/import/preview-asset/{token}/{key}` 读取，暂存目录为 `staging/<token>.assets/`，提交成功后连同 JSON 一起删除。
+
+## 9.5 库存口径与装配扣减（0.2.0）
+
+- **现有库存** `parts.stock_qty`：手头实物数量。只能通过库存调整或装配扣减/撤销变化。
+- **已占用** `reserved_qty` = Σ（`status='active'` 且 `stock_consumed=0` 的工程中该物料的 `bom_items.qty`）。
+- **可用量** `available_qty` = `stock_qty - reserved_qty`，可为负。
+- **草稿工程**（`status='draft'`）：不占用库存；可自由改 BOM；转正式（`PATCH /api/projects/{id} {status:'active'}`）后立即占用；已扣减工程不能改状态。
+- **装配扣减**（`POST /api/projects/{id}/consume`）：仅 `active` 且未扣减工程；按物料聚合本工程 BOM 用量，事务内逐物料 `stock_qty -= 需求` 并写 `consume` 流水（同 `batch_id`），成功后 `stock_consumed=1, consumed_at=now`。`allow_negative=false` 时任一物料库存不足则整单回滚并返回 409 `INSUFFICIENT_STOCK`；`allow_negative=true` 可扣成负数。扣减后该工程不再占用库存（因为已从现有库存扣除），且 BOM 锁定。
+- **撤销扣减**（`POST /api/projects/{id}/unconsume`）：取该工程最近一个 `consume` 批次，按批次流水反向恢复 `stock_qty` 并写 `unconsume` 流水，`stock_consumed=0, consumed_at=NULL`，BOM 解锁。
+- **缺料判定**：见 §9.2 的 `shortage_count` 与 MCP `check_bom`（[MCP.md](MCP.md)）。
 
 ## 10. 数据目录与备份要点
 

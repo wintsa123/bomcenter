@@ -294,3 +294,25 @@ body {
     padding: 12px;
   }
 }
+
+/* 窄屏（手机）：顶栏换成两行——品牌 + 导入按钮一行，导航菜单独占一行，避免导航被挤没。 */
+@media (max-width: 720px) {
+  .app-header {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px 12px;
+  }
+  .app-brand {
+    font-size: 16px;
+  }
+  .app-nav {
+    order: 3;
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .app-header > .ant-btn {
+    margin-left: auto;
+  }
+}

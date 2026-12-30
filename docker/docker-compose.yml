@@ -24,7 +24,7 @@ services:
       # args:
       #   NPM_REGISTRY: https://registry.npmmirror.com
       #   CARGO_REGISTRY: sparse+https://rsproxy.cn/index/
-    image: bomcenter:0.1.0
+    image: bomcenter:0.2.0
     container_name: bomcenter
     ports:
       # 宿主机端口:容器端口（容器内固定监听 8080，见 Dockerfile 的 BOM_BIND）
