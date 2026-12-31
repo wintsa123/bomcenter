@@ -163,9 +163,10 @@ dependencies = [
 
 [[package]]
 name = "bomcenter"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "calamine",
  "cfb 0.12.1",
  "chardetng",

@@ -377,6 +377,8 @@ export interface AddToLibraryResponse {
 
 /** 工程 PCB 3D 模型（GET /api/projects/{id}/board3d）。单位 mm，原点在板框左下角，x 向右、y 向上。 */
 export interface Board3dComponent {
+  cad?: {path:string; origin:[number,number]; offset:number[]; rotate:number[]; scale:number[]};
+  resourceKey?: string;
   code?: string;
   model_id?: string;
   transform?: number[];
@@ -396,6 +398,7 @@ export interface Board3dComponent {
 }
 
 export interface Board3dModel {
+  embedded_steps?: Record<string,string>;
   doc_uuid?: string;
   offsets?: [number, number][];
   pins?: [string, string, string][];
@@ -479,4 +482,11 @@ export interface McpInfoResponse {
   server_name: string;
   server_version: string;
   tools: McpToolInfo[];
+}
+
+export interface Matching {
+  code?: string | null;
+  source: string;
+  uploaded: boolean;
+  candidates: {code:string;brand:string;model:string;package:string;description:string;reason:string}[];
 }

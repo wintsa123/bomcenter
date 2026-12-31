@@ -1,3 +1,4 @@
+import PartResources from './PartResources';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Alert, Button, Drawer, Empty, Spin, Tag, Typography, Upload, message } from 'antd';
@@ -266,6 +267,7 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
               </div>
             </div>
 
+            {open && <PartResources key={current.id} id={current.id} />}
             {/* 库存概览 */}
             <div className="part-drawer-section">
               <div className="part-drawer-section-title">

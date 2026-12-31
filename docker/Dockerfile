@@ -1,7 +1,7 @@
 # BOM 配件库（bomcenter）多阶段构建 —— 运行镜像只含编译产物，不含任何源码
 #
 # 在仓库根目录构建：
-#   docker build -f docker/Dockerfile -t bomcenter:0.4.6 .
+#   docker build -f docker/Dockerfile -t bomcenter:0.4.7 .
 # 或者使用脚本：scripts/build-docker.sh
 #
 # 三个阶段（前两个只用于编译，不会进入最终镜像）：

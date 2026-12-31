@@ -12,6 +12,7 @@ pub mod items;
 pub mod mcp;
 pub mod parts;
 pub mod projects;
+mod resources;
 mod models;
 pub mod settings;
 
@@ -38,6 +39,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .merge(categories::router())
         .merge(attributes::router())
         .merge(parts::router())
+        .merge(resources::router())
         .merge(projects::router())
         .merge(items::router())
         .merge(facets::router())

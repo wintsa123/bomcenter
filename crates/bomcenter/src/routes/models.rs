@@ -24,7 +24,7 @@ fn model_id(data: &[u8]) -> Option<String> {
         })
 }
 
-async fn download(client: &reqwest::Client, url: String, limit: usize) -> Option<Vec<u8>> {
+pub(super) async fn download(client: &reqwest::Client, url: String, limit: usize) -> Option<Vec<u8>> {
     let mut response = client
         .get(url)
         .send()
@@ -76,7 +76,7 @@ pub async fn get(
     {
         return Err(AppError::bad_request("INVALID_CODE", "无效立创料号"));
     }
-    let belongs:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM bom_items b JOIN parts p ON p.id=b.part_id WHERE b.project_id=$1 AND upper(p.supplier_part)=$2)")
+    let belongs:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM bom_items b JOIN parts p ON p.id=b.part_id WHERE b.project_id=$1 AND (upper(p.supplier_part)=$2 OR p.resource_match::jsonb->>'code'=$2))")
         .bind(project).bind(&code).fetch_one(&state.db).await?;
     if !belongs {
         return Err(AppError::not_found_code(

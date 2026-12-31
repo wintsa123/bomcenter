@@ -1,3 +1,4 @@
+import PartResources from '../../components/PartResources';
 import { AccountForm } from '../../components/Account';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -33,7 +34,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiPost, apiGet, errorMessage, mcpEndpointUrl } from '../../api/client';
 import type {
   FacetsResponse,
-  McpInfoResponse,
+  McpInfoResponse, PartListResponse, ProjectSummary, ProjectDetail,
   SettingsResponse,
 } from '../../api/types';
 import { formatCount } from '../../components/partUtils';
@@ -839,7 +840,7 @@ function CachePanel({ models = false }: { models?: boolean }) {
   return (
     <div className="settings-panel-inner">
       <div className="settings-section-title">{models ? '3D 模型缓存' : '物料图片缓存'}</div>
-      {models ? <p>清除服务器下载的 OBJ 模型。下次打开 3D 预览时会按需重新下载，不影响工程、手动配置的 STEP 和物料图片。</p> : <p>自动抓取的图片长期保存在服务器。清除后，下次查看时会按需重新抓取。手动上传的图片和工程图不受影响。</p>}
+      {models ? <p>清除服务器下载的嘉立创 OBJ 和 KiCad STEP 模型。下次打开 3D 预览时会按需重新下载，不影响工程内嵌或手动上传的 STEP 和物料图片。</p> : <p>自动抓取的图片长期保存在服务器。清除后，下次查看时会按需重新抓取。手动上传的图片和工程图不受影响。</p>}
       <Space wrap>
         <Select aria-label="缓存时间范围" style={{ width: 170 }} value={days} onChange={setDays}
           disabled={clear.isPending} options={[7, 30, 90, 180, 365, 0].map(value => ({
@@ -852,6 +853,32 @@ function CachePanel({ models = false }: { models?: boolean }) {
       </Space>
     </div>
   );
+}
+
+function ResourceSettings() {
+  const [project,setProject]=useState(0);
+  const [query,setQuery]=useState('');
+  const [id,setId]=useState<number>();
+  const projects=useQuery({queryKey:['projects'],queryFn:()=>apiGet<ProjectSummary[]>('projects')});
+  const detail=useQuery({queryKey:['project',project],enabled:!!project,queryFn:()=>apiGet<ProjectDetail>(`projects/${project}`)});
+  const library=useQuery({queryKey:['parts','resource',query],enabled:!project,
+    queryFn:()=>apiGet<PartListResponse>('parts',{include_unavailable:true,q:query,page_size:100,sort:query?'relevance':'updated_at'})});
+  const options=project ? detail.data?.items.map(row=>({value:row.part_id,label:[row.designators,row.part.mpn,row.part.value,row.part.package].filter(Boolean).join(' · ')}))
+    : library.data?.items.map(p=>({value:p.id,label:[p.mpn,p.value,p.package,p.supplier_part].filter(Boolean).join(' · ')}));
+  const current=project?detail:library;
+  return <div className="settings-panel-inner">
+    <div className="settings-section-title">元器件匹配</div>
+    <p>选择物料库或工程中的元件，查看匹配依据、纠正料号或上传单颗元件的 STEP 模型。同一物料的图片与模型会随之更新。</p>
+    <Space wrap>
+      <Select aria-label="物料来源" style={{width:220}} value={project} onChange={v=>{setProject(v);setId(undefined);setQuery('')}}
+        options={[{value:0,label:'物料库'},...(projects.data??[]).map(p=>({value:p.id,label:p.name}))]} />
+      <Select key={project} showSearch allowClear aria-label="匹配物料" placeholder="搜索型号、封装或料号" style={{width:'min(380px,72vw)'}}
+        loading={current.isFetching} value={id} onChange={setId} onSearch={project?undefined:setQuery} filterOption={!!project} optionFilterProp="label"
+        options={Array.from(new Map(options?.map(o=>[o.value,o])).values())}/>
+    </Space>
+    {current.error && <Alert type="error" message={errorMessage(current.error)} />}
+    {id && <div style={{marginTop:18,maxWidth:600}}><PartResources id={id} key={id}/></div>}
+  </div>;
 }
 
 export default function SettingsPage() {
@@ -889,6 +916,9 @@ export default function SettingsPage() {
               key: 'account',
               label: '账号',
               children: <div className="settings-panel-inner"><AccountForm /></div>,
+            },
+            {
+              key: 'resources', label: '元器件匹配', children: <ResourceSettings />,
             },
             {
               key: 'cache',

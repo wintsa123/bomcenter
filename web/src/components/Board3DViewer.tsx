@@ -6,12 +6,13 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { apiGet, errorMessage } from '../api/client';
 import { downloadMeshes, meshKey, placeOnline, type MeshData } from './easyedaMesh';
-import type { Board3dModel } from '../api/types';
+import type { Board3dModel,BomItem } from '../api/types';
 
 type PackageMeshes = Record<string, MeshData>;
 
 export interface Board3DViewerProps {
   projectId: number;
+  items: BomItem[];
   /** 视图高度（CSS 值，默认 56vh）。 */
   height?: string;
 }
@@ -22,7 +23,7 @@ type View = 'angled' | 'front' | 'back';
  * PCB 3D 预览：根据后端从 PCB 文件计算出的板框与元件位置（`GET /api/projects/{id}/board3d`）
  * 用 Three.js 渲染，可拖动旋转 / 滚轮缩放 / 右键平移。
  */
-export default function Board3DViewer({ projectId, height = '56vh' }: Board3DViewerProps) {
+export default function Board3DViewer({ projectId, items, height = '56vh' }: Board3DViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [packages, setPackages] = useState<PackageMeshes>({});
   const [online, setOnline] = useState<PackageMeshes>({});
@@ -51,7 +52,7 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
         setSelected(0);
         const boards = [data, ...(data.other_boards ?? [])];
         const components = boards.flatMap(b => b.components);
-        const result = await downloadMeshes(projectId, components, controller.signal);
+        const result = await downloadMeshes(projectId, components, controller.signal,items,data.embedded_steps ?? {});
         if (cancelled) return;
         if (components.some(p => p.package && !/^PRESS-/i.test(p.package) && !result[meshKey(p)])) {
           const meshes = await apiGet<PackageMeshes>(`projects/${projectId}/models`).catch(() => ({}));
@@ -240,7 +241,7 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       const base=side===1 ? thickness : 0;
       const remote = online[meshKey(p)] && detailed.get(meshKey(p));
       if (remote) {
-        placeOnline(remote,p,base,side);
+        placeOnline(remote,p,base,side,online[meshKey(p)].source);
         continue;
       }
       const step = detailed.get(p.package ?? '');
@@ -387,8 +388,12 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
             <span>拖动旋转 · 滚轮缩放 · 右键平移</span>
             <span className="muted">
               板 {(model.board.width+dx).toFixed(1)} × {(model.board.height+dy).toFixed(1)} mm · 元件{' '}
-              {model.components.length*copies} 个 · {`在线模型 ${model.components.filter(p => online[meshKey(p)]).length*copies} 个`}
-              {Object.keys(packages).length > 0 && ` · STEP ${model.components.filter(p => !online[meshKey(p)] && p.package && packages[p.package]?.positions).length*copies} 个`}
+              {model.components.length*copies} 个
+              {['嘉立创','KiCad','上传 STEP','工程 STEP','装配 STEP','近似封装'].map(label=>{
+                const n=model.components.filter(p=>(online[meshKey(p)]?.source ||
+                  (p.package && packages[p.package]?.positions ? '装配 STEP' : /^PRESS-/.test(p.package??'')?'焊盘':'近似封装'))===label).length;
+                return n ? ` · ${label} ${n*copies} 个` : '';
+              })}
             </span>
             <Button
               size="small"

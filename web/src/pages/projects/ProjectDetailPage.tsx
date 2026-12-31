@@ -1086,7 +1086,7 @@ export default function ProjectDetailPage() {
       >
         {viewer3dOpen && (
           <Suspense fallback={<Spin />}>
-            <Board3DViewer projectId={projectId} />
+            <Board3DViewer items={items} projectId={projectId} />
           </Suspense>
         )}
       </Modal>

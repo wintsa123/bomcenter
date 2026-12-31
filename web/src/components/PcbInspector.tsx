@@ -41,6 +41,14 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
   const [hover,setHover] = useState<Hit>();
   const [locked,setLocked] = useState<Hit>();
   const active = locked ?? hover;
+  // 回流孔可带有电源或地网络，但没有走线接入。只高亮当前孔，不点亮整张网络。
+  const pad = active?.index != null ? m.pads?.[active.index] : undefined;
+  const isolated = !!(pad?.[5] && !active?.ref && !m.traces?.some(([x,y,u,v,width,layer],i) => {
+    if (layer===11 || !active?.net || m.trace_nets?.[i]!==active.net) return false;
+    const dx=u-x, dy=v-y;
+    const t=Math.min(1,Math.max(0,((pad[0]-x)*dx+(pad[1]-y)*dy)/(dx*dx+dy*dy || 1)));
+    return Math.hypot(pad[0]-x-t*dx,pad[1]-y-t*dy) <= (Math.max(pad[2],pad[3],pad[5])+width)/2+.001;
+  }));
   const component = active?.ref ? m.components.find(c=>c.designator===active.ref) : undefined;
   const part = component && (items.find(item=>component.code && item.part.supplier_part===component.code)
     ?? items.find(item=>item.designators?.split(/[,，\s]+/).includes(component.designator)))?.part;
@@ -72,7 +80,7 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
       'data-net':net, 'data-pin':label,
       onPointerEnter:() => {if (!drag.current) setHover(target);},
       onPointerLeave:() => setHover(undefined),
-      onClick:() => setLocked(prev => prev?.label===label && prev.net===net && prev.unit===unit ? undefined : target),
+      onClick:() => setLocked(prev => prev?.label===label && prev.net===net && prev.unit===unit && prev.index===index ? undefined : target),
     };
   };
   return <div className="pcb-inspect">
@@ -101,13 +109,13 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
       onClick={e=>{if (!(e.target as Element).closest('[data-net]')) setLocked(undefined);}}>
       <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom} ${-view.zoom}) translate(${-w/2} ${-h/2})`}>
         {offsets.map(([x,y],unit)=>{
-          const selected = (net:string) => active?.net && active.net===net && active.unit===unit;
+          const selected = (net:string) => !isolated && active?.net && active.net===net && active.unit===unit;
           const tint = (net:string,color:string) => selected(net)?'#fff475':color;
           return <g key={unit} transform={`translate(${x} ${y})`}>
             <polygon points={outline.map(p=>p.join(',')).join(' ')} fill="#122e39" stroke="#9fc1c7" strokeWidth=".12"/>
             {m.zones?.map(([layer,net,path],i)=>visible(layer) && <path key={i} d={path} fillRule="evenodd"
-              fill={tint(net,layer===1?'#e47556':layer===2?'#4a99fa':'#6ab395')}
-              opacity={selected(net) ? .53 : .16} pointerEvents="none" />)}
+              fill={layer===1?'#e47556':layer===2?'#4a99fa':'#6ab395'}
+              opacity={.16} pointerEvents="none" />)}
             {m.components.map((c,i)=> visible(c.side==='bottom'?2:1) && <rect key={i}
               data-component={c.designator} {...hit(c.designator,'',unit,c.designator)}
               transform={`translate(${c.x} ${c.y}) rotate(${c.rotation})`}
@@ -125,12 +133,13 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
               const label = [ref,pin].filter(Boolean).join(' · ') || (hole?'过孔':'焊盘');
               const name = m.pin_names?.[i];
               const lines = view.zoom>=3 && ref ? [...new Set([pin,name,net].filter(Boolean))] : [pin];
-              const font = Math.min(.46,b*.85/lines.length,a/(Math.max(...lines.map(v=>v?.length??0),1)*.64));
-              const fill=tint(net,hole?'#9cbfbd':'#efbd69');
+              const sideways = Math.abs(Math.sin(angle*Math.PI/180))>.707;
+              const font = Math.min(.46,(sideways?a:b)*.85/lines.length,(sideways?b:a)/(Math.max(...lines.map(v=>v?.length??0),1)*.64));
+              const fill=active?.unit===unit && active.index===i ? '#fff475' : tint(net,hole?'#9cbfbd':'#efbd69');
               return <g key={i} transform={`translate(${cx} ${cy}) rotate(${angle})`} {...hit(label,net,unit,ref,i)}>
                 {hole ? <><circle r={Math.max(a,b,hole)/2} fill={fill}/><circle r={hole/2} fill="#07131d"/></>
                   : <rect x={-a/2} y={-b/2} width={a} height={b} rx=".06" fill={fill}/>}
-                {pin && view.zoom>=1.8 && <text transform="scale(1 -1)" fontSize={font}
+                {pin && view.zoom>=1.8 && <text transform={`rotate(${-angle}) scale(1 -1)`} fontSize={font}
                   stroke={hole?'#fff':'none'} strokeWidth={font*.22} paintOrder="stroke" fill="#161b20">
                   {lines.map((line,j)=><tspan key={j} x={0} y={(j-(lines.length-1)/2)*font} dominantBaseline="central">{line}</tspan>)}
                 </text>}

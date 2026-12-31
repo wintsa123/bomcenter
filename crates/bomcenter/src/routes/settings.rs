@@ -103,8 +103,10 @@ async fn clear_models(dir: &std::path::Path, days: u32) -> std::io::Result<usize
     let mut count = 0;
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name();
-        let Some(code) = name.to_str().and_then(|n| n.strip_prefix('C')).and_then(|n| n.strip_suffix(".obj")) else {continue};
-        if code.is_empty() || !code.bytes().all(|n|n.is_ascii_digit()) || !entry.file_type().await?.is_file() {continue}
+        let Some(name)=name.to_str() else {continue};
+        let downloaded=name.strip_suffix(".obj").is_some_and(crate::repo::resources::is_code)
+            || (name.starts_with("kicad-") && name.contains(".3dshapes-") && name.ends_with(".step"));
+        if !downloaded || !entry.file_type().await?.is_file() {continue}
         if days == 0 || entry.metadata().await?.modified()? < cutoff {
             match tokio::fs::remove_file(entry.path()).await {
                 Ok(()) => count += 1,
@@ -119,10 +121,10 @@ async fn clear_models(dir: &std::path::Path, days: u32) -> std::io::Result<usize
 #[tokio::test]
 async fn clear_downloaded_models_only() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["C123.obj", "4.json", "test.obj"] {
+    for name in ["C123.obj", "4.json", "test.obj","kicad-R.3dshapes-R.step"] {
         std::fs::write(dir.path().join(name), b"data").unwrap();
     }
     assert_eq!(clear_models(dir.path(),30).await.unwrap(),0);
-    assert_eq!(clear_models(dir.path(),0).await.unwrap(),1);
+    assert_eq!(clear_models(dir.path(),0).await.unwrap(),2);
     assert!(dir.path().join("4.json").exists() && dir.path().join("test.obj").exists());
 }

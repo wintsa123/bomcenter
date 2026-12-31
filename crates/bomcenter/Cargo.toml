@@ -31,6 +31,7 @@ percent-encoding = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # 物料图片抓取（LCSC/JLCPCB 搜索接口 + 图片下载）；rustls 避免依赖系统 OpenSSL
 ring = "0.17"
+base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
 # Eagle XML（.sch/.brd）解析
 roxmltree = "0.21"

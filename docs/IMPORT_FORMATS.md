@@ -151,6 +151,7 @@
 - `.kicad_pcb`：`footprint` 的 `property Reference/Value`；封装名取 `property Footprint` 或 `footprint` 名；位号缺失/含 `?`/仅板图（attr board_only 等）跳过。
 - **PCB 3D**（`board_model`）：板框取 `Edge.Cuts` 图层的 `gr_line`/`gr_arc`（三点圆弧采样）/`gr_rect`/`gr_circle`/`gr_poly` 及封装内 `fp_*` 图形；板厚取 `general.thickness`（默认 1.6）；元件中心为 footprint `at` 的 `x,y`，旋转取 `at` 的第三参数（源坐标传 `rotation`，`BoardBuilder` 统一翻转 y 并取反）；尺寸优先 `JLC_3D_Size`（`WxHxT` 或 `W x H x T`），否则焊盘包围盒（pad `at + size`，考虑旋转），再退回 `package_size(封装, 值, 描述)`；`side` 由 `layer` 是否 `B.Cu` 决定为 `bottom`。
 - `.zip`：解析全部 `.kicad_sch` 合成 BOM；有 `.kicad_pcb` 时取其板框/元件作为 `board_model`。
+- 每个封装读取首个模型引用的路径、偏移、旋转与缩放。ZIP 可附带引用的 `.step` 或 `.stp`，单文件最大 8 MB，合计最大 16 MB。重名文件不自动选用。WRL 引用尝试查找同名 STEP，不直接解析 WRL。
 
 **Eagle**（`import/eagle.rs`，`roxmltree`；允许 `<!DOCTYPE eagle SYSTEM "eagle.dtd">`）：
 - `.sch`：`<parts><part name library deviceset device value>`；封装名经 `libraries/library/devicesets/deviceset/devices/device@package` 查找（键 `lib|deviceset|device`）；`<attribute name value>`（MPN/Manufacturer/LCSC Part/Supplier Part/Description/Datasheet 等）。

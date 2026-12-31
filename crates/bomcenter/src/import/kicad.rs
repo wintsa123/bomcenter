@@ -543,6 +543,7 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
     let mut pads = Vec::new();
     let mut pins = Vec::new();
     let mut pin_names = Vec::new();
+    let mut models = std::collections::HashMap::new();
     for via in root.children("via") {
         if let Some(at)=via.child("at") {
             let size=via.child("size").and_then(|v|v.f64_at(1)).unwrap_or(0.);
@@ -681,6 +682,19 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
             skipped += 1;
             continue;
         }
+        if let Some(shape)=fp.child("model") {
+            if let Some(path)=shape.atom_at(1) {
+                let path=path.replace('\\',"/");
+                let file=path.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+                let xyz=|key:&str,default:f64| {
+                    let vec=shape.child(key).and_then(|node|node.child("xyz"));
+                    [1,2,3].map(|i|vec.and_then(|n|n.f64_at(i)).filter(|x|x.is_finite() && x.abs()<10000.).unwrap_or(default))
+                };
+                models.insert(refdes.clone(),(fx,fy,serde_json::json!({
+                    "path":file,"offset":xyz("offset",0.),"scale":xyz("scale",1.),"rotate":xyz("rotate",0.)
+                })));
+            }
+        }
         builder.add_component(ComponentDraft {
             designator: refdes.clone(),
             x: cx,
@@ -749,6 +763,12 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
             if let (Some(x1),Some(y1),Some(x2),Some(y2))=(a.f64_at(1),a.f64_at(2),b.f64_at(1),b.f64_at(2)){
                 traces.push([x1-x,top-y1,x2-x,top-y2,width,layer as f64]);
                 trace_nets.push(net_name(line));
+            }
+        }
+        for c in value["components"].as_array_mut().into_iter().flatten() {
+            if let Some((fx,fy,model))=models.get(c["designator"].as_str().unwrap_or("")) {
+                c["cad"]=model.clone();
+                c["cad"]["origin"]=serde_json::json!([fx-x,top-fy]);
             }
         }
         value["layers"]=serde_json::json!(layers);
@@ -910,12 +930,14 @@ fn circle_from_3_points(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<(f64, f
 struct ProjectArchive {
     sch_texts: Vec<(String, String)>,
     pcb_texts: Vec<(String,String)>,
+    steps: std::collections::BTreeMap<String,String>,
 }
 
 fn read_zip_texts(bytes: &[u8]) -> Result<ProjectArchive, AppError> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| AppError::bad_request("INVALID_FILE", format!("压缩包解析失败：{e}")))?;
     let mut out = ProjectArchive::default();
+    let mut remaining=16*1024*1024usize;
     for index in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(index) else {
             continue;
@@ -926,6 +948,19 @@ fn read_zip_texts(bytes: &[u8]) -> Result<ProjectArchive, AppError> {
         let name = entry.name().replace('\\', "/");
         let lower = name.to_ascii_lowercase();
         if lower.contains("__macosx/") || lower.ends_with("/.ds_store") {
+            continue;
+        }
+        if lower.ends_with(".step") || lower.ends_with(".stp") {
+            use base64::Engine;
+            let limit=remaining.min(8<<20);
+            if entry.size()>limit as u64 {continue}
+            let mut data=Vec::new();
+            if entry.take(limit as u64+1).read_to_end(&mut data).is_ok() && data.len()<=limit && data.starts_with(b"ISO-10303-21;") {
+                remaining-=data.len();
+                let key=lower.rsplit('/').next().unwrap_or("").to_string();
+                // 不猜测同名模型的目录归属。
+                out.steps.entry(key).and_modify(|s|s.clear()).or_insert_with(||base64::engine::general_purpose::STANDARD.encode(data));
+            }
             continue;
         }
         let is_sch = lower.ends_with(".kicad_sch");
@@ -1004,6 +1039,20 @@ fn parse_zip(bytes: &[u8]) -> Result<EdaParsed, AppError> {
         }
     }
 
+    if !archive.steps.is_empty() && !boards.is_empty() {
+        let mut embedded=serde_json::Map::new();
+        for board in &boards {
+            for part in board["components"].as_array().into_iter().flatten() {
+                if let Some(file)=part["cad"]["path"].as_str().and_then(|p|p.rsplit('/').next()) {
+                    let key=file.to_lowercase();
+                    if let Some(data)=archive.steps.get(&key).filter(|s|!s.is_empty()) {
+                        embedded.entry(key).or_insert_with(||data.clone().into());
+                    }
+                }
+            }
+        }
+        boards[0]["embedded_steps"]=serde_json::Value::Object(embedded);
+    }
     if sch_ok {
         let mut parsed = finalize(sch_candidates, warnings);
         parsed.board_model = super::board3d::combine_boards(boards);

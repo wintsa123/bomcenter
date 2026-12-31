@@ -9,6 +9,7 @@ pub mod assets;
 pub mod categories;
 pub mod facets;
 pub mod images;
+pub mod resources;
 pub mod items;
 pub mod parts;
 pub mod projects;

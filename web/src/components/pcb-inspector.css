@@ -13,8 +13,10 @@
 .pcb-full :is(.ant-modal-body,.pcb-inspect) { display:flex; flex-direction:column; flex:1; min-height:0 }
 .pcb-full .pcb-layout { position:absolute; inset:0; height:100% }
 .pcb-modal .ant-modal-title { padding-right:64px }
-.pcb-toggle { position:absolute; top:16px; right:54px }
-.pcb-toggle button { width:32px!important; height:32px; font-size:17px; color:#556274 }
+.pcb-modal .ant-modal-close, .pcb-modal .pcb-toggle { position:absolute; top:12px; width:32px; height:32px; display:grid; place-items:center; line-height:1 }
+.pcb-modal .ant-modal-close { right:16px }
+.pcb-modal .pcb-toggle { right:52px }
+.pcb-toggle button { width:32px!important; height:32px; font-size:16px; padding:0; color:#556274 }
 .drawing-window .ant-image-preview-img { max-height:85vh; max-width:90vw }
 .ant-image-preview-footer:has(.drawing-toggle) { left:0; right:0; transform:none; pointer-events:none }
 .ant-image-preview-footer:has(.drawing-toggle) > * { pointer-events:auto }
