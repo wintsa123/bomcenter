@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Modal, Steps } from 'antd';
+import { App as AntApp, Button, Modal, Result, Steps } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   apiGet,
@@ -13,10 +13,12 @@ import type {
   ImportCommitRequest,
   ImportCommitResponse,
   ImportMode,
+  ImportWarning,
   MappingKey,
   PreviewResponse,
   ProjectSummary,
 } from '../../api/types';
+import ImportWarnings from './ImportWarnings';
 import ImportDoneStep from './ImportDoneStep';
 import ImportPreviewStep from './ImportPreviewStep';
 import type { ImportPreviewFormProps } from './ImportPreviewStep';
@@ -35,9 +37,17 @@ import './import.css';
 
 export interface ImportModalProps {
   open: boolean;
+  library?: boolean;
   defaultProjectId?: number;
   onClose: () => void;
   onDone: (projectId?: number) => void;
+}
+
+interface LibraryResult {
+  added: number;
+  skipped: number;
+  total_qty: number;
+  warnings: ImportWarning[];
 }
 
 type WizardStep = 'upload' | 'preview' | 'done';
@@ -65,6 +75,7 @@ interface PreviewRefreshOptions {
 
 export default function ImportModal({
   open,
+  library = false,
   defaultProjectId,
   onClose,
   onDone,
@@ -89,13 +100,11 @@ export default function ImportModal({
   const [targetProjectId, setTargetProjectId] = useState<number | null>(null);
   const [projectName, setProjectName] = useState('');
   const [description, setDescription] = useState('');
-  // 仅新建模式有效：以草稿工程导入（不占用库存，可稍后转为正式）。
-  const [asDraft, setAsDraft] = useState(false);
   const [existingProjectId, setExistingProjectId] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // —— 结果 ——
-  const [result, setResult] = useState<ImportCommitResponse | null>(null);
+  const [result, setResult] = useState<ImportCommitResponse | LibraryResult | null>(null);
   // 变化时重建上传控件，清空其内部文件列表。
   const [uploadKey, setUploadKey] = useState(0);
   // 每次重置递增，用于让“默认目标工程”的 effect 重新运行。
@@ -133,7 +142,6 @@ export default function ImportModal({
     setTargetProjectId(null);
     setProjectName('');
     setDescription('');
-    setAsDraft(false);
     setExistingProjectId(null);
     setSubmitError(null);
     setSubmitting(false);
@@ -154,7 +162,7 @@ export default function ImportModal({
   const projectsQuery = useQuery<ProjectSummary[]>({
     queryKey: ['projects'],
     queryFn: () => apiGet<ProjectSummary[]>('projects'),
-    enabled: open,
+    enabled: open && !library,
   });
   const projects = projectsQuery.data ?? [];
 
@@ -219,6 +227,7 @@ export default function ImportModal({
     apiUpload<PreviewResponse>('import/preview', form)
       .then((res) => {
         if (seq !== uploadSeqRef.current) return;
+        if (library && res.kind !== 'table') throw new Error('请上传 CSV 或 Excel 清单');
         applyPreviewResponse(res, { initial: true });
         setStep('preview');
       })
@@ -384,12 +393,6 @@ export default function ImportModal({
     setDescription(value);
   };
 
-  const handleAsDraftChange = (value: boolean) => {
-    setAsDraft(value);
-    setSubmitError(null);
-    setExistingProjectId(null);
-  };
-
   /** 409 同名冲突后，一键切换到同一个已有工程的覆盖/合并模式。 */
   const handleUseExistingProject = (nextMode: 'replace' | 'merge') => {
     if (existingProjectId === null) return;
@@ -429,15 +432,15 @@ export default function ImportModal({
   } else if (isPreviewRowListEmpty(preview)) {
     submitBlockedReason = '没有可导入的数据行';
   } else if (mode === 'create') {
-    if (projectName.trim() === '') submitBlockedReason = '请填写工程名称';
+    if (!library && projectName.trim() === '') submitBlockedReason = '请填写工程名称';
   } else if (targetProjectId === null) {
     submitBlockedReason = projectsQuery.isLoading
       ? '正在加载工程列表…'
       : projects.length === 0
-        ? '没有可选的已有工程，请改用“新建工程”'
+        ? '没有可选的已有工程，请改用“导入为新工程”'
         : '请选择目标工程';
   } else if (!projectsQuery.isLoading && projects.length === 0) {
-    submitBlockedReason = '没有可选的已有工程，请改用“新建工程”';
+    submitBlockedReason = '没有可选的已有工程，请改用“导入为新工程”';
   } else if (!projectsQuery.isLoading && !projects.some((project) => project.id === targetProjectId)) {
     submitBlockedReason = '目标工程已不存在，请重新选择';
   }
@@ -449,7 +452,7 @@ export default function ImportModal({
       return;
     }
     const trimmedName = projectName.trim();
-    if (mode === 'create' && trimmedName === '') {
+    if (!library && mode === 'create' && trimmedName === '') {
       message.error('请输入工程名称');
       return;
     }
@@ -467,9 +470,6 @@ export default function ImportModal({
       mode,
       target_project_id: mode === 'create' ? null : targetProjectId,
     };
-    if (mode === 'create') {
-      body.as_draft = asDraft;
-    }
 
     if (preview.kind === 'table') {
       body.sheet = sheet ?? preview.sheet ?? null;
@@ -483,13 +483,17 @@ export default function ImportModal({
     setSubmitError(null);
     setExistingProjectId(null);
     try {
-      const res = await apiPost<ImportCommitResponse>('import/commit', body);
+      const res = library
+        ? await apiPost<LibraryResult>('import/library', body)
+        : await apiPost<ImportCommitResponse>('import/commit', body);
+      void queryClient.invalidateQueries({ queryKey: ['part'] });
+      void queryClient.invalidateQueries({ queryKey: ['categories'] });
       setResult(res);
       setStep('done');
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void queryClient.invalidateQueries({ queryKey: ['facets'] });
       void queryClient.invalidateQueries({ queryKey: ['parts'] });
-      void queryClient.invalidateQueries({ queryKey: ['project', res.project_id] });
+      void queryClient.invalidateQueries({ queryKey: ['project'] });
     } catch (error: unknown) {
       const code = errorCode(error);
       const msg = errorMessage(error);
@@ -538,8 +542,6 @@ export default function ImportModal({
     },
     targetProjectId,
     onTargetProjectIdChange: handleTargetProjectIdChange,
-    asDraft,
-    onAsDraftChange: handleAsDraftChange,
     existingProjectId,
     onUseExistingProject: handleUseExistingProject,
     submitError,
@@ -548,7 +550,7 @@ export default function ImportModal({
   return (
     <Modal
       open={open}
-      title="导入 BOM / 嘉立创工程"
+      title={library ? '导入 BOM 清单到物料库' : '导入工程'}
       width={1100}
       footer={null}
       onCancel={handleCancel}
@@ -563,8 +565,8 @@ export default function ImportModal({
         current={STEP_INDEX[step]}
         size="small"
         items={[
-          { title: '上传文件', description: '选择 BOM / 嘉立创工程文件' },
-          { title: '预览与确认', description: '检查解析结果并设置工程' },
+          { title: '上传文件', description: library ? '选择 BOM 清单' : '选择工程或 BOM 文件' },
+          { title: '预览与确认', description: library ? '核对实物数量' : '检查解析结果并设置工程' },
           { title: '完成', description: '查看导入结果' },
         ]}
       />
@@ -572,6 +574,7 @@ export default function ImportModal({
       {/* 上传步骤保持挂载，来回切换时保留已选文件列表；重置时通过 key 重建。 */}
       <div style={{ display: step === 'upload' ? undefined : 'none' }}>
         <ImportUploadStep
+          library={library}
           uploadKey={uploadKey}
           uploading={uploading}
           error={uploadError}
@@ -585,6 +588,7 @@ export default function ImportModal({
         <ImportPreviewStep
           preview={preview}
           form={previewForm}
+          library={library}
           project={projectSettings}
           submitting={submitting}
           submitBlockedReason={submitBlockedReason}
@@ -595,7 +599,15 @@ export default function ImportModal({
         />
       )}
 
-      {step === 'done' && result && (
+      {step === 'done' && result && 'added' in result && (
+        <>
+          <Result status="success" title="入库完成"
+            subTitle={`新增 ${result.added} 种，共 ${result.total_qty} 件，跳过已入库物料 ${result.skipped} 种`}
+            extra={<Button type="primary" onClick={() => onDone()}>查看物料库</Button>} />
+          <ImportWarnings warnings={result.warnings} />
+        </>
+      )}
+      {step === 'done' && result && 'project_id' in result && (
         <ImportDoneStep
           result={result}
           onViewProject={() => onDone(result.project_id)}

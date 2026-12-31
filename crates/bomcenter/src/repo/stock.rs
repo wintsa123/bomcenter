@@ -242,12 +242,12 @@ pub async fn consume_project(
     let note = req.note.as_deref().map(str::trim).unwrap_or("").to_string();
 
     let mut tx = pool.begin().await?;
-    let row: Option<(String, i64)> =
-        sqlx::query_as("SELECT status, stock_consumed FROM projects WHERE id = ?")
+    let row: Option<i64> =
+        sqlx::query_scalar("SELECT stock_consumed FROM projects WHERE id = ?")
             .bind(project_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((status, consumed)) = row else {
+    let Some(consumed) = row else {
         return Err(AppError::not_found_code(
             "PROJECT_NOT_FOUND",
             format!("工程不存在：{project_id}"),
@@ -257,12 +257,6 @@ pub async fn consume_project(
         return Err(AppError::conflict(
             "PROJECT_CONSUMED",
             "该工程已装配扣减库存；如需重新扣减，请先撤销扣减",
-        ));
-    }
-    if status != "active" {
-        return Err(AppError::conflict(
-            "PROJECT_DRAFT",
-            "草稿工程不参与库存扣减，请先转为正式工程",
         ));
     }
 
@@ -365,12 +359,12 @@ pub async fn unconsume_project(
     project_id: i64,
 ) -> Result<UnconsumeResponse, AppError> {
     let mut tx = pool.begin().await?;
-    let row: Option<(String, i64)> =
-        sqlx::query_as("SELECT status, stock_consumed FROM projects WHERE id = ?")
+    let row: Option<i64> =
+        sqlx::query_scalar("SELECT stock_consumed FROM projects WHERE id = ?")
             .bind(project_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((_status, consumed)) = row else {
+    let Some(consumed) = row else {
         return Err(AppError::not_found_code(
             "PROJECT_NOT_FOUND",
             format!("工程不存在：{project_id}"),

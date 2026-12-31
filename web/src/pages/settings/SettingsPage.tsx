@@ -131,7 +131,7 @@ function CodeSample({ title, hint, code, wrap = false }: CodeSampleProps) {
 // ---------------------------------------------------------------------------
 
 const MCP_PROMPT_TEMPLATE =
-  '你是我的硬件设计助手，可以调用 bomcenter MCP 工具：先用 search_parts 查现有库存，按可用量 available_qty 优先选料；新方案用 check_bom 校验是否够用；缺料用 find_alternatives 找库存可替代型号；最后用 save_draft_bom 把新 BOM 保存为草稿工程（不会扣库存）。设计时优先使用库存充足、已有工程在用的物料，避免重复购买元器件。';
+  '你是我的硬件设计助手，可以调用 bomcenter MCP 工具：先用 search_parts 查现有库存，按现有库存 stock_qty 优先选料；新方案用 check_bom 校验是否够用；缺料用 find_alternatives 找库存可替代型号；最后用 save_bom 把新 BOM 保存为工程（不会扣库存）。设计时优先使用库存充足、已有工程在用的物料，避免重复购买元器件。';
 
 interface McpSampleSet {
   mcpServersJson: string;
@@ -448,7 +448,7 @@ function McpPanel() {
       <div className="settings-panel-head">
         <div className="settings-panel-desc">
           外部 AI（Claude Code / Codex / Cursor / Cline 等）可通过 MCP 端点查询物料与库存、校验
-          BOM，并把新 BOM 保存为草稿工程。MCP 只读查询与保存草稿，不会扣库存、不会创建物料。
+          BOM，并把新 BOM 保存为工程。MCP 只读查询与保存工程，不会扣库存、不会创建物料。
         </div>
         <Space size={8} className="settings-switch-wrap">
           <span className="settings-switch-label">MCP 服务</span>
@@ -740,31 +740,14 @@ const STOCK_RULES: RuleCard[] = [
     desc: '手头实物的数量。可在物料库调整（设置绝对值或增减），每次变更都会写一条库存流水。',
   },
   {
-    key: 'reserved',
-    title: '已占用',
-    code: 'reserved_qty',
-    desc: '所有「正式且未扣减」工程的 BOM 用量合计。草稿工程不占用库存；已装配扣减的工程也不再占用（用量已经从现有库存实际扣除）。',
-  },
-  {
-    key: 'available',
-    title: '可用量',
-    code: 'available_qty',
-    desc: '现有库存 − 已占用，可为负（缺料）。物料库按可用量判断缺料；工程列表的「缺料 N」与工程详情的缺料提示都基于这个值。',
-  },
-  {
     key: 'consume',
     title: '装配扣减',
     desc: '在工程详情点击「装配扣减库存」：按 BOM 全部行从现有库存扣除并写 consume 流水。扣减后 BOM 锁定，可随时「撤销扣减」恢复库存（写 unconsume 流水）。库存不足时默认拒绝并列出缺口，可选择强制扣减（允许负库存）。',
   },
   {
-    key: 'draft',
-    title: '草稿工程',
-    desc: '导入时可勾选「导入为草稿」，MCP 的 save_draft_bom 也会生成草稿工程。草稿不占用库存、不能装配扣减；在工程页「转为正式」后才计入占用与缺料判定。',
-  },
-  {
     key: 'shortage',
     title: '缺料判定',
-    desc: '正式且未扣减工程的 BOM 中，物料可用量小于 0 的行计为缺料行；草稿工程按 BOM 行用量 > 可用量判定。装配扣减时若现有库存不足以覆盖需求，返回缺料明细，默认不扣减。',
+    desc: '未扣减工程共用库存。某种物料的总需求超过现有库存时，相关工程行标记为缺料。装配扣减时若现有库存不足以覆盖需求，返回缺料明细，默认不扣减。',
   },
 ];
 
@@ -778,7 +761,7 @@ function StockRulesPanel() {
   return (
     <div className="settings-panel-inner">
       <div className="settings-panel-desc">
-        库存 = 现有库存（手头实物）− 已占用（所有正式且未扣减工程的 BOM 用量合计）。装配扣减会真正从现有库存扣除并写流水，可撤销；草稿工程不占用库存。
+        库存 = 现有库存（手头实物数量）。装配扣减会真正从现有库存扣除并写流水，可撤销。
       </div>
 
       {facetsQuery.isError && (
@@ -805,10 +788,6 @@ function StockRulesPanel() {
           <div className="settings-stat">
             <span className="k">工程总数</span>
             <span className="v">{formatCount(stats.projects)}</span>
-          </div>
-          <div className="settings-stat">
-            <span className="k">草稿工程</span>
-            <span className="v">{formatCount(stats.draft_projects)}</span>
           </div>
           <div className="settings-stat">
             <span className="k">现有库存合计</span>

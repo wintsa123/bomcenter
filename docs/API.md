@@ -33,12 +33,14 @@
 
 0.2.0 新增业务错误码：`INVALID_STOCK`、`INVALID_STOCK_UPDATE`、`INSUFFICIENT_STOCK`（`details.shortages`）、`PROJECT_CONSUMED`、`PROJECT_DRAFT`、`PROJECT_NOT_CONSUMED`、`EMPTY_BOM`、`INVALID_PROJECT_STATUS`、`SITE_NAME_REQUIRED`、`SITE_NAME_TOO_LONG`、`MCP_DISABLED`、`MCP_UNAUTHORIZED`、`ASSET_NOT_FOUND`、`INVALID_ASSET_KEY`、`NO_VALID_ROWS`。
 
+0.3.0 新增业务错误码：`IMAGE_NOT_FOUND`（物料无图片）、`INVALID_IMAGE`（图片类型/大小不合法）、`PART_NOT_IN_PROJECT`（添加到物料库时物料不在该工程 BOM）、`BOARD3D_NOT_FOUND`（工程没有 PCB 3D 数据）、`UNSUPPORTED_KICAD_LEGACY`、`UNSUPPORTED_ALTIUM_PCBDOC`、`KICAD_CLI_NOT_CONFIGURED`、`CONVERT_FAILED`。
+
 ## 1. 健康检查
 
 ### `GET /api/health`
 
 ```json
-{ "status": "ok", "version": "0.2.1", "time": "2026-12-30T04:31:33.700Z" }
+{ "status": "ok", "version": "0.3.0", "time": "2026-12-30T04:31:33.700Z" }
 ```
 
 ---
@@ -131,6 +133,7 @@
   "stock_qty": 100,
   "reserved_qty": 3,
   "available_qty": 97,
+  "in_library": true,
   "created_at": "2026-12-30T04:31:50.779Z",
   "updated_at": "2026-12-30T04:31:50.779Z"
 }
@@ -138,9 +141,10 @@
 
 - `attributes` 按属性定义 `sort_order, id` 排序；`value_text` 为原始文本，`value_num` 仅数值属性有值（已换算到基本单位：V、A、Ω、F、H、W、Hz、%）。
 - `usage` 按工程聚合：`qty` 为该工程下该物料所有 BOM 行数量之和，`designators` 为位号并集（自然排序、英文逗号分隔）。
-- `project_status`：`active`（正式工程）或 `draft`（草稿）；`consumed` 表示该工程是否已装配扣减库存（已扣减的工程不再占用库存）。
+- `project_status` 固定为 `active`，按 `consumed` 判断是否已扣减。
 - `stock_qty`：现有库存（手头实物数量，≥ 0）；`reserved_qty`：已占用 = 所有 `status='active'` 且未扣减工程的 BOM 用量合计；`available_qty` = `stock_qty - reserved_qty`（可为负）。口径详见 [DATA_MODEL.md](DATA_MODEL.md) 与 [MCP.md](MCP.md)。
 - `supplier_part` 存储时去空白并转大写。
+- `in_library`（0.3.0）：是否已加入物料库。由「导入工程」或工程 BOM 里 `new_part` 新建的物料初始为 `false`（仅存在于工程 BOM，不计入物料库列表与统计）；通过「BOM 导入物料库」`POST /api/projects/{id}/parts/add-to-library` 入库后变为 `true` 并写入现有库存；手动新建 `POST /api/parts` 的物料直接为 `true`。
 
 ### `GET /api/parts` → `PartListResponse`
 
@@ -159,7 +163,8 @@
 | `project_id` | 只返回被该工程 BOM 使用的物料 |
 | `unused=true` | 只返回未被任何工程使用的物料 |
 | `used=true` | 只返回被至少一个工程使用的物料（`unused` 优先） |
-| `stock` | 库存状态：`in`（可用量 > 0）\| `low`（可用量 ≤ 0 且现有库存 > 0）\| `out`（现有库存 = 0）\| `over`（可用量 < 0）\| `all`（不筛选） |
+| `stock` | 库存状态：`in`（可用量 > 0）\| `low`（可用量 ≤ 0 且现有库存 > 0）\| `out`（现有库存 = 0）\| `over`（可用量 < 0）\| `all`（不按库存筛选，且包含可用量 ≤ 0 的物料） |
+| `include_unavailable=true` | 0.3.0：不隐藏可用量 ≤ 0 的物料（默认列表隐藏可用量 ≤ 0 的物料；`stock=low/out/over` 或 `stock=all` 时自动放开） |
 | `in_stock=true` | 等价于 `stock=in`（可用量 > 0） |
 | `attr` | 属性筛选，可重复，格式 `key:op:value`；条件之间为 AND |
 | `sort` | `updated_at`（默认）\| `value` \| `category` \| `manufacturer` \| `supplier_part` \| `usage_count` \| `available` \| `stock` \| `reserved` |
@@ -198,6 +203,18 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 ```
 
 未知属性 key → `400 UNKNOWN_ATTRIBUTE`；格式错误 → `400 INVALID_ATTR_FILTER`；非法分类 id/sort/page/stock → `400 INVALID_QUERY`。
+
+0.3.0 过滤约定：`GET /api/parts` 只返回 `in_library=true` 的物料（工程导入生成但尚未入库的物料不显示，任何筛选参数都不例外）；此外**不传 `stock` 时默认隐藏可用量 ≤ 0 的物料**（可用量 = 现有库存 − 已占用）。要包含可用量 ≤ 0 的物料请传 `stock=all` 或 `include_unavailable=true`。
+
+### 物料图片
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/parts/{id}/image` | 返回图片字节（`Content-Type: image/png\|jpeg\|webp\|gif`）；无图 → `404 IMAGE_NOT_FOUND`；物料不存在 → `404 PART_NOT_FOUND` |
+| PUT | `/api/parts/{id}/image` | `multipart/form-data` 字段 `file`（≤ 2MB，PNG/JPEG/WebP/GIF）；成功返回 `Part`。物料不存在 → `404 PART_NOT_FOUND`；类型或大小不合法 → `400 INVALID_IMAGE` |
+| DELETE | `/api/parts/{id}/image` | `204`，清除图片缓存（下次 GET 重新按 LCSC/JLCPCB 抓取） |
+
+图片缓存表为 `part_images`：由「立创料号优先，其次 `value` / `value+package` / `mpn`」顺序查询 JLCPCB 元件搜索接口抓取并缓存（成功 30 天、无图 7 天、失败 10 分钟后重试；用户上传的图片永久保留）。环境变量 `BOM_IMAGE_FETCH=0|false|off|no` 可关闭外网抓取（离线/测试环境）。
 
 ### `POST /api/parts` → `201 PartSaveResponse`
 
@@ -256,33 +273,41 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
   "source_file": "board.epro2", "status": "active", "stock_consumed": false, "consumed_at": null,
   "line_count": 26, "part_count": 26, "total_qty": 36, "category_count": 7,
   "asset_count": 2, "shortage_count": 0,
+  "pending_part_count": 0, "has_board_model": false,
   "created_at": "...", "updated_at": "..."
 }
 ```
 
-`source_type` 取值：`manual`、`csv`、`xlsx`、`xls`、`xlsb`、`ods`、`jlc_epro2`、`jlc_epro`、`jlc_esch`、`jlc_eprj3`（由导入格式决定）。
-`line_count`=BOM 行数，`part_count`=不同物料数，`total_qty`=数量合计，`category_count`=不同分类数。
+`source_type` 取值：`manual`、`csv`、`xlsx`、`xls`、`xlsb`、`ods`、`jlc_epro2`、`jlc_epro`、`jlc_esch`、`jlc_eprj3`、`kicad_pcb`、`kicad_sch`、`kicad_zip`、`eagle_sch`、`eagle_brd`、`eagle_zip`、`altium_schdoc`、`altium_pcbdoc`、`altium_zip`，以及经 kicad-cli 转换的 `orcad_sch`、`allegro_brd`、`pads_pcb`、`pads_sch`、`pads_ascii`、`diptrace_sch`、`diptrace_pcb`、`cadstar_sch`、`cadstar_pcb`、`ltspice_sch`、`easyeda_sch`、`easyeda_pcb`、`pcad_pcb`、`easypc_pcb`、`target3001_pcb`、`solidworks_pcb`、`fabmaster_pcb`（由导入格式决定）。
+`line_count`=BOM 行数，`part_count`=不同物料数，`total_qty`=数量合计（按行 qty 求和），`category_count`=不同分类数。
 
 0.2.0 新增字段：
 
 | 字段 | 说明 |
 | --- | --- |
-| `status` | `active`（正式/待装配）或 `draft`（草稿，不占用库存） |
+| `status` | 兼容字段，固定为 `active` |
 | `stock_consumed` | 是否已装配扣减库存（`true` 时 BOM 锁定、不再占用库存） |
 | `consumed_at` | 最近一次装配扣减时间（未扣减为 `null`） |
 | `asset_count` | 工程图片资产数（原理图/PCB 预览图） |
-| `shortage_count` | 缺料行数：已扣减工程为 0；正式工程看该工程行对应的物料全局可用量是否为负；草稿工程看本工程需求是否超过可用量 |
+| `shortage_count` | 未扣减工程中全局可用量为负的 BOM 行数，已扣减时为 0 |
 
-`BomItem`：在 api 类型中包含 `id, project_id, part_id, designators, qty, note, assembly, confirm_status, created_at, updated_at`，以及完整 `part: Part`。
+0.3.0 新增字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `pending_part_count` | 本工程 BOM 中尚未加入物料库（`in_library=false`）的不同物料数 |
+| `has_board_model` | 是否存在可查看的 PCB 3D 模型（`/api/projects/{id}/board3d` 可用） |
+
+`BomItem`：在 api 类型中包含 `id, project_id, part_id, designators, qty, note, assembly, confirm_status, created_at, updated_at`、`is_shortage`（0.3.0：本行是否缺料，与 `shortage_count` 同口径）、`shortage_qty`（0.3.0：缺料数量，不缺料为 0），以及完整 `part: Part`。
 
 ### 路由
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/projects` | 返回 **`ProjectSummary[]` 数组**（不是 `{items}`），按 `updated_at desc, id desc` |
-| POST | `/api/projects` | `{name, description?, status?}` → `201 ProjectSummary`；`source_type=manual`；`status` 缺省 `active`，可传 `draft`；名称 trim 非空、≤100、不区分大小写唯一，否则 `409 PROJECT_NAME_EXISTS`（`details.existing_project_id`） |
+| POST | `/api/projects` | `{name, description?, status?}` → `201 ProjectSummary`；`source_type=manual`；`status` 缺省 `active`；名称 trim 非空、≤100、不区分大小写唯一，否则 `409 PROJECT_NAME_EXISTS`（`details.existing_project_id`） |
 | GET | `/api/projects/{id}` | `{project: ProjectSummary, items: BomItem[], assets: ProjectAssetMeta[]}`，按分类顺序、位号自然排序；不存在 `404 PROJECT_NOT_FOUND` |
-| PATCH | `/api/projects/{id}` | `{name?, description?, status?}` → `ProjectSummary`；`status` 可在 `active`/`draft` 间切换（已扣减工程改状态 → `409 PROJECT_CONSUMED`） |
+| PATCH | `/api/projects/{id}` | `{name?, description?}` → `ProjectSummary` |
 | DELETE | `/api/projects/{id}` | `204`，级联删除 BOM 行，物料保留 |
 | GET | `/api/projects/{id}/export.csv` | CSV 文件（见下） |
 | POST | `/api/projects/{id}/items` | 新增 BOM 行 → `200 BomItem` |
@@ -291,6 +316,45 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 | POST | `/api/projects/{id}/consume` | 装配扣减库存 → `200 ConsumeResponse`（见第 8 节） |
 | POST | `/api/projects/{id}/unconsume` | 撤销最近一次装配扣减 → `200 UnconsumeResponse` |
 | GET | `/api/projects/{id}/assets/{asset_id}` | 工程图片字节（见第 10 节） |
+| GET | `/api/projects/{id}/board3d` | 0.3.0：PCB 3D 模型 JSON（`Board3dModel`，见下）；工程不存在 → `404 PROJECT_NOT_FOUND`；无模型 → `404 BOARD3D_NOT_FOUND` |
+| POST | `/api/projects/{id}/parts/add-to-library` | 0.3.0：把本工程 BOM 中未入库的物料加入物料库并设置现有库存（见下） |
+
+### PCB 3D 模型 `GET /api/projects/{id}/board3d`
+
+响应 `Board3dModel`（单位 mm，原点在板框左下角，x 向右、y 向上）：
+
+```json
+{
+  "unit": "mm",
+  "board": {
+    "outline": [[0, 0], [60, 0], [60, 40], [0, 40]],
+    "thickness": 1.6, "width": 60.0, "height": 40.0
+  },
+  "components": [
+    { "designator": "R1", "x": 10.0, "y": 8.5, "rotation": 90.0, "side": "top",
+      "width": 2.5, "height": 1.3, "height_mm": 0.8, "package": "R0603" }
+  ]
+}
+```
+
+- `outline` 为板框闭合多边形顶点（不重复首点）；`thickness` 为板厚（无数据时 1.6）。
+- `components`：`x`/`y` 为元件中心；`rotation` 为逆时针角度（度）；`side` 为 `top`/`bottom`；`width`/`height` 为板面内 X/Y 方向尺寸；`height_mm` 为元件高度。来源：KiCad（Edge.Cuts 板框 + 封装焊盘/`JLC_3D_Size`）、Eagle（layer 20 板框 + 封装焊盘）、嘉立创 `.epro2`（OUTLINE 层 POLY + 封装焊盘）。
+- Altium `.PcbDoc` 原生解析只提供 BOM（不解析二进制坐标），不产生 3D 模型。
+- 模型在导入提交时随工程保存（`projects.board_model`）：`create`/`replace` 覆盖（无 PCB 数据时清空），`merge` 仅在本次有 PCB 数据时更新。
+
+### 添加到物料库 `POST /api/projects/{id}/parts/add-to-library`
+
+请求：
+
+```json
+{ "items": [ { "part_id": 12, "qty": 100 }, { "part_id": 13, "qty": 20 } ] }
+```
+
+- 每个 `part_id` 必须在当前工程的 BOM 中，否则 `400 PART_NOT_IN_PROJECT`；`qty` 须在 `1..=1000000000`，否则 `400 INVALID_QTY`；工程不存在 → `404 PROJECT_NOT_FOUND`；物料不存在 → `404 PART_NOT_FOUND`。
+- 同一 `part_id` 重复出现时只按第一条处理。
+- 已入库（`in_library=true`）的物料计入 `skipped`，不改变其库存；未入库物料设为 `in_library=true`、`stock_qty=qty`，并写一条 `set` 库存流水（`note="添加到物料库"`、`project_id` 指向本工程）。
+- 响应：`{ "added": 2, "skipped": 0, "parts": [ Part, ... ] }`（`parts` 为请求中出现的物料最新数据）。
+- 前端按「套数」批量填充 `qty = BOM 用量 × 套数`，由客户端算好后调用本接口。
 
 ### 新增 BOM 行
 
@@ -307,9 +371,10 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 }
 ```
 
-- `part_id` 与 `new_part` 必须二选一（同给或都不给 → `400 PART_REQUIRED` / `PART_CONFLICT`）。`new_part` 的格式同 `PartInput`，走与 `POST /api/parts` 相同的去重复用逻辑。
-- `designators` 会规范化（大写、展开区间、去重、自然排序）；`qty` 省略时取位号个数（无位号时为 1），显式提供时必须在 `0..=1000000`。
-- 若该工程中已存在同一 `part_id` 的行：**合并**（位号并集、数量相加、备注用 `；` 拼接、装配/确认状态保留已有非空值），返回合并后的行。
+- `part_id` 与 `new_part` 必须二选一（同给或都不给 → `400 PART_REQUIRED` / `PART_CONFLICT`）。`new_part` 的格式同 `PartInput`，走与 `POST /api/parts` 相同的去重复用逻辑；由 `new_part` 新建的物料 `in_library=false`（需在工程页「BOM 导入物料库」入库）。
+- 0.3.0：**数量由位号个数自动决定**（`qty` = 位号数，无位号时为 1）；请求中的 `qty` 字段被忽略（不再要求 `0..=1000000`，也不会触发 `INVALID_QTY`）。
+- `designators` 会规范化（大写、展开区间、去重、自然排序）。
+- 若该工程中已存在同一 `part_id` 的行：**合并**（位号并集、数量 = 合并后的位号数、备注用 `；` 拼接、装配/确认状态保留已有非空值），返回合并后的行。
 - 已装配扣减库存的工程禁止任何 BOM 变更（新增/修改/删除行、换料）→ `409 PROJECT_CONSUMED`。
 
 ### 修改 BOM 行
@@ -328,9 +393,9 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 }
 ```
 
-- 只改传入字段；`designators` 自动规范化；`qty` 可改但不自动按位号数重算。
+- 只改传入字段；`designators` 自动规范化；0.3.0：传入非空 `designators` 时 **`qty` 重算为位号数**；仅当该行位号为空且请求显式传 `qty` 时手填值才生效（须在 `0..=1000000`，否则 `400 INVALID_QTY`）。
 - 换料：`part_id` 或 `new_part`。`merge` 缺省 `true`：若同工程另有同物料行，则把当前行合并进那一行（当前行被删除，响应为合并后的行）；否则只改当前行的物料。`merge=false` 允许同物料出现多行。
-- 行不存在或不属于该工程 → `404 ITEM_NOT_FOUND`；数量非法 → `400 INVALID_QTY`。
+- 行不存在或不属于该工程 → `404 ITEM_NOT_FOUND`。
 - 已装配扣减库存的工程 → `409 PROJECT_CONSUMED`（需先 `POST /api/projects/{id}/unconsume`）。
 
 ### 导出 CSV
@@ -352,7 +417,7 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 {
   "stats": {
     "parts": 27, "projects": 2, "bom_items": 53, "used_parts": 27, "unused_parts": 0,
-    "total_stock": 1250, "low_stock_parts": 3, "draft_projects": 1
+    "total_stock": 1250, "low_stock_parts": 3
   },
   "categories": [ /* Category，含 part_count */ ],
   "manufacturers": [ { "value": "YAGEO(国巨)", "count": 1 } ],
@@ -371,7 +436,8 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 
 - `manufacturers` / `packages` 只含非空值，按 `count desc, value asc` 最多 200 条。
 - `attributes.values` 按 `(value_text, value_num)` 分组、`count desc, value asc` 最多 200 条；非 `filterable` 属性返回空数组；数值属性给出 `min`/`max`。
-- 0.2.0 新增统计：`total_stock`（全部物料现有库存合计）、`low_stock_parts`（可用量 ≤ 0 的物料数）、`draft_projects`（草稿工程数）。
+- 0.2.0 新增统计：`total_stock`（全部物料现有库存合计）、`low_stock_parts`（可用量 ≤ 0 的物料数）。
+- 0.3.0：以上统计（`parts`/`used_parts`/`unused_parts`/`total_stock`/`low_stock_parts`）、分类 `part_count`、`manufacturers`/`packages` 及属性取值/范围均只统计 **`in_library=true`** 的物料；`projects`/`bom_items` 仍统计全部工程与 BOM 行。
 
 ---
 
@@ -439,19 +505,21 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
   "warnings": [],
   "stats": { "row_count": 1, "groups": 1, "designator_count": 3, "total_qty": 3 },
   "suggested_project_name": "BOM",
-  "assets": []
+  "assets": [],
+  "has_board_model": false
 }
 ```
 
-- `kind`：`table`（CSV/Excel）或 `jlc_project`（嘉立创工程）。
-- `detected_format`：`csv`、`xlsx`、`xls`、`xlsb`、`ods`、`jlc_epro2`、`jlc_epro`、`jlc_esch`、`jlc_eprj3` 等。
+- `kind`：`table`（CSV/Excel）或 `jlc_project`（工程 / EDA 文件：嘉立创工程包、KiCad、Eagle、Altium、kicad-cli 转换等；其 `items` 为分组后的 BOM 预览）。
+- `detected_format`：`csv`、`xlsx`、`xls`、`xlsb`、`ods`、`jlc_epro2`、`jlc_epro`、`jlc_esch`、`jlc_eprj3`、`kicad_pcb`、`kicad_sch`、`kicad_zip`、`eagle_sch`、`eagle_brd`、`eagle_zip`、`altium_schdoc`、`altium_pcbdoc`、`altium_zip`，以及经 kicad-cli 转换的 `orcad_sch`、`pads_pcb`、`pads_sch`、`pads_ascii`、`diptrace_sch`、`diptrace_pcb`、`cadstar_sch`、`cadstar_pcb`、`ltspice_sch`、`easyeda_sch`、`easyeda_pcb`、`pcad_pcb`、`easypc_pcb`、`target3001_pcb`、`solidworks_pcb`、`fabmaster_pcb` 等。
+- `has_board_model`（0.3.0）：是否解析出可查看的 PCB 3D 模型（导入提交后 `GET /api/projects/{id}/board3d` 可用）。
 - 表格类：`sheets`、`sheet`、`header_row`、`headers`、`mapping`、`preview_rows`（最多 20 行）有值，`items` 为 null。
 - 嘉立创工程类：`items` 为分组后的 BOM 预览（最多 200 行，结构同 `preview_rows`，`source_ref` 可记录来源说明），`sheets=[]`、`sheet=null`、`header_row=null`、`headers=[]`、`mapping=null`、`attribute_columns=[]`、`preview_rows=[]`。
 - `stats`：`row_count` 有效数据行数（嘉立创为合并前器件数）、`groups` 分组数、`designator_count` 位号并集数、`total_qty` 数量合计。
 - `warnings`：`{row?, level, code, message}`；`row` 为数据行号（从 1 开始，与 `preview_rows[].row` 一致）。
 - `mapping` 的列索引为 0 基；`attribute_columns` 为额外作为属性导入的列索引。`mapping` 中未映射字段为 `null`。
 - `assets`（0.2.0）：嘉立创工程包内 `IMAGE/<docUuid>.*` 提取出的图片元数据 `PreviewAsset {key, kind, name, doc_uuid, mime, width, height, byte_size}`；`kind` 为 `schematic` / `pcb` / `panel` / `other`，`name` 取文档标题（缺失时回退「原理图 <uuid 前 8 位>」等）；CSV/Excel 为空数组。图片字节用 `GET /api/import/preview-asset/{token}/{key}` 读取（见第 10 节）。
-- 错误码：`INVALID_FILE`、`INVALID_SHEET`、`INVALID_HEADER_ROW`、`INVALID_MAPPING`、`INVALID_TOKEN`、`TOKEN_EXPIRED`、`TOO_MANY_ROWS`、`TOO_MANY_COLUMNS`、`TOO_MANY_SHEETS`、`TOO_MANY_LINES`、`UNSUPPORTED_EPRJ2`、`FILE_TOO_LARGE`、`UNSUPPORTED_MEDIA_TYPE`。
+- 错误码：`INVALID_FILE`、`INVALID_SHEET`、`INVALID_HEADER_ROW`、`INVALID_MAPPING`、`INVALID_TOKEN`、`TOKEN_EXPIRED`、`TOO_MANY_ROWS`、`TOO_MANY_COLUMNS`、`TOO_MANY_SHEETS`、`TOO_MANY_LINES`、`UNSUPPORTED_EPRJ2`、`UNSUPPORTED_KICAD_LEGACY`、`UNSUPPORTED_ALTIUM_PCBDOC`、`KICAD_CLI_NOT_CONFIGURED`、`CONVERT_FAILED`、`NO_VALID_ROWS`、`FILE_TOO_LARGE`、`UNSUPPORTED_MEDIA_TYPE`。
 
 curl 示例：
 
@@ -459,6 +527,10 @@ curl 示例：
 curl -F 'file=@BOM-final-20261114.csv' http://127.0.0.1:18086/api/import/preview
 curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 ```
+
+### `POST /api/import/library`
+
+仅接收已预览的 BOM 表格。传 `token` 及可选的 `sheet`、`header_row`、`mapping`、`attribute_columns`。相同物料的数量合并，已入库物料库存保持不变。首次入库登记数量并记录库存变动，不生成工程。返回 `{added, skipped, total_qty, warnings}`，数量仅统计本次新增库存。数量列非法或缺少数量且没有位号时拒绝整批写入。
 
 ### `POST /api/import/commit`
 
@@ -473,8 +545,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
   "attribute_columns": [],
   "project": { "name": "BMS-GPS-V1.0", "description": "首次导入" },
   "mode": "create",
-  "target_project_id": null,
-  "as_draft": false
+  "target_project_id": null
 }
 ```
 
@@ -486,9 +557,10 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 | `project.description` | `create` 直接写入；`replace`/`merge` 时非空才更新目标描述 |
 | `mode` | `create` 新建工程；`replace` 清空目标工程原 BOM 行后写入；`merge` 按物料合并到目标工程 |
 | `target_project_id` | `replace`/`merge` 必填；缺失 → `400 TARGET_PROJECT_REQUIRED`；不存在 → `404 PROJECT_NOT_FOUND` |
-| `as_draft` | 0.2.0：仅 `create` 生效，`true` 时新建工程为草稿（`status=draft`，不占用库存）；`replace`/`merge` 保持目标工程原状态 |
 
 - 嘉立创工程类请求无需 `sheet`/`header_row`/`mapping`/`attribute_columns`（会被忽略）。
+- 0.3.0：导入时新建的物料 `in_library=false`（不进物料库、不计入统计，需在工程页「BOM 导入物料库」）；命中已有物料（去重键精确匹配，或按立创料号 / MPN+封装 / 数值+封装+厂家 / 数值+封装 回退匹配）则复用（已入库的保持入库状态）。
+- 0.3.0：解析出的 PCB 3D 模型随工程保存（`create`/`replace` 覆盖，`merge` 仅本次带模型时更新）。
 - `create` 遇同名工程（不区分大小写）→ `409 PROJECT_NAME_EXISTS`，`details.existing_project_id`；失败不删除暂存，可用同一 token 改模式重试。
 - 提交在单个 SQLite 事务内完成；失败则回滚且保留暂存；成功后删除暂存文件。
 - 若待导入行数为 0 → `400 NO_VALID_ROWS`。
@@ -542,6 +614,8 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 | `ATTR_CONFLICT` | 复用物料时已有属性与导入值不同，保留物料库已有值 |
 | `LINE_FIELD_CONFLICT` | 合并行时装配/确认状态等字段冲突，保留首个非空值 |
 | `WARNINGS_TRUNCATED` | 同类警告超过上限被截断 |
+| `EDA_SKIPPED` | 0.3.0：KiCad/Eagle/Altium 解析时跳过的无位号/含 `?`/DNP/仅板图器件 |
+| `UNSUPPORTED_ALTIUM_PCBDOC` | 0.3.0：Altium `.PcbDoc` 无法直接解析（未配置 `BOM_KICAD_CLI` 时）；配置后自动转换 |
 
 完整规则见 [IMPORT_FORMATS.md](IMPORT_FORMATS.md)。
 
@@ -553,7 +627,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 
 - `stock_qty` 现有库存：手头实物数量，只能由库存调整、装配扣减/撤销改变；
 - `reserved_qty` 已占用：所有 `status='active'` 且 `stock_consumed=0` 工程的 BOM 用量合计（同一物料多行相加）；
-- `available_qty` 可用量 = `stock_qty - reserved_qty`，可为负（超占）；草稿工程不占用，已扣减工程不再占用（已从现有库存扣除）。
+- `available_qty` 可用量 = `stock_qty - reserved_qty`，可为负（超占）；已扣减工程不再占用（已从现有库存扣除）。
 
 ### `PUT /api/parts/{id}/stock` → `Part`
 
@@ -591,7 +665,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 
 请求体可选：`{ "allow_negative": false, "note": "首件装配" }`（空 body 等价于 `{}`）。
 
-- 工程必须 `active` 且未扣减；草稿 → `409 PROJECT_DRAFT`；已扣减 → `409 PROJECT_CONSUMED`；工程不存在 → `404 PROJECT_NOT_FOUND`；BOM 为空 → `400 EMPTY_BOM`。
+- 工程必须 `active` 且未扣减；已扣减 → `409 PROJECT_CONSUMED`；工程不存在 → `404 PROJECT_NOT_FOUND`；BOM 为空 → `400 EMPTY_BOM`。
 - 按物料聚合本工程全部 BOM 行数量；任一物料 `stock_qty < 需求` 记为缺口。
 - `allow_negative=false`（默认）且存在缺口 → `409 INSUFFICIENT_STOCK`，`details.shortages: [{part_id, value, package, required, stock_qty, shortage}]`，**整个事务回滚，不部分扣减**。
 - `allow_negative=true` → 仍执行扣减（库存可为负），响应 `shortages` 记录实际缺口。
@@ -623,7 +697,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
   "site_name": "BOM 配件库",
   "mcp_enabled": false,
   "mcp_token": "",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "mcp_endpoint": "/mcp"
 }
 ```
@@ -647,7 +721,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
   "endpoint_path": "/mcp",
   "protocol_version": "2025-03-26",
   "server_name": "bomcenter",
-  "server_version": "0.2.1",
+  "server_version": "0.3.0",
   "tools": [
     { "name": "search_parts", "description": "...", "inputSchema": { "type": "object" }, "readOnly": true }
   ]

@@ -1,7 +1,8 @@
 //! 工程（projects）与工程详情（BOM 明细）的数据库访问。
 
 use crate::api_types::{
-    BomItem, Part, ProjectCreate, ProjectDetail, ProjectPatch, ProjectSummary,
+    AddToLibraryItem, AddToLibraryResponse, BomItem, Part, ProjectCreate, ProjectDetail,
+    ProjectPatch, ProjectSummary,
 };
 use crate::domain::designator::natural_cmp;
 use crate::error::AppError;
@@ -27,6 +28,8 @@ pub struct ProjectSummaryRow {
     pub part_count: i64,
     pub total_qty: i64,
     pub category_count: i64,
+    pub pending_part_count: i64,
+    pub has_board_model: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -48,6 +51,8 @@ impl From<ProjectSummaryRow> for ProjectSummary {
             part_count: r.part_count,
             total_qty: r.total_qty,
             category_count: r.category_count,
+            pending_part_count: r.pending_part_count,
+            has_board_model: r.has_board_model != 0,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
@@ -58,6 +63,10 @@ impl From<ProjectSummaryRow> for ProjectSummary {
 const PROJECT_SUMMARY_SELECT: &str = "SELECT pr.id, pr.name, pr.description, pr.source_type, \
      pr.source_file, pr.status, pr.stock_consumed, pr.consumed_at, pr.created_at, pr.updated_at, \
      (SELECT COUNT(*) FROM project_assets pa WHERE pa.project_id = pr.id) AS asset_count, \
+     (SELECT COUNT(DISTINCT bi_p.part_id) FROM bom_items bi_p \
+      JOIN parts p_p ON p_p.id = bi_p.part_id \
+      WHERE bi_p.project_id = pr.id AND p_p.in_library = 0) AS pending_part_count, \
+     CASE WHEN pr.board_model IS NOT NULL AND pr.board_model <> '' THEN 1 ELSE 0 END AS has_board_model, \
      COUNT(bi.id) AS line_count, \
      COUNT(DISTINCT bi.part_id) AS part_count, \
      COALESCE(SUM(bi.qty), 0) AS total_qty, \
@@ -97,9 +106,7 @@ pub async fn get_project_summary(
 
 /// 统计未扣减工程的缺料行数。
 ///
-/// - 正式（active）且未扣减：缺料行 = 可用量 < 0 的行（可用量已扣除本工程自己的占用）；
-/// - 草稿（draft）：缺料行 = BOM 行用量 > 当前可用量的行（草稿不占库存，仅做可装配性提示）；
-/// - 已扣减：缺料行恒为 0。
+/// - 未扣减工程按全局可用量是否为负判定。
 async fn fill_shortage_counts(
     conn: &mut SqliteConnection,
     projects: &mut [ProjectSummary],
@@ -107,8 +114,8 @@ async fn fill_shortage_counts(
     if projects.is_empty() {
         return Ok(());
     }
-    let rows: Vec<(i64, String, i64, i64, i64)> = sqlx::query_as(
-        "SELECT pr.id AS project_id, pr.status AS status, bi.qty AS item_qty, p.stock_qty AS stock_qty, \
+    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT pr.id AS project_id, p.stock_qty AS stock_qty, \
          (SELECT COALESCE(SUM(bi2.qty), 0) FROM bom_items bi2 \
           JOIN projects pr2 ON pr2.id = bi2.project_id \
           WHERE bi2.part_id = p.id AND pr2.status = 'active' AND pr2.stock_consumed = 0) AS reserved_qty \
@@ -120,14 +127,8 @@ async fn fill_shortage_counts(
     .fetch_all(&mut *conn)
     .await?;
     let mut counts: HashMap<i64, i64> = HashMap::new();
-    for (project_id, status, item_qty, stock_qty, reserved_qty) in rows {
-        let available = stock_qty - reserved_qty;
-        let is_short = if status == "active" {
-            available < 0
-        } else {
-            item_qty > available
-        };
-        if is_short {
+    for (project_id, stock_qty, reserved_qty) in rows {
+        if stock_qty < reserved_qty {
             *counts.entry(project_id).or_insert(0) += 1;
         }
     }
@@ -141,14 +142,13 @@ async fn fill_shortage_counts(
     Ok(())
 }
 
-/// 校验工程状态取值（`active` | `draft`）；None 时默认 `active`。
+/// 兼容旧客户端的 active 字段。
 pub fn normalize_project_status(raw: Option<&str>) -> Result<&'static str, AppError> {
     match raw.map(str::trim) {
         None | Some("") | Some("active") => Ok("active"),
-        Some("draft") => Ok("draft"),
         Some(other) => Err(AppError::bad_request(
             "INVALID_PROJECT_STATUS",
-            format!("工程状态只能是 active 或 draft，收到：{other}"),
+            format!("工程状态只能是 active，收到：{other}"),
         )),
     }
 }
@@ -297,12 +297,12 @@ pub async fn update_project(
     input: &ProjectPatch,
 ) -> Result<ProjectSummary, AppError> {
     let mut tx = pool.begin().await?;
-    let existing: Option<(String, String, String, i64)> =
-        sqlx::query_as("SELECT name, description, status, stock_consumed FROM projects WHERE id = ?")
+    let existing: Option<(String, String)> =
+        sqlx::query_as("SELECT name, description FROM projects WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((old_name, old_description, old_status, stock_consumed)) = existing else {
+    let Some((old_name, old_description)) = existing else {
         return Err(AppError::not_found_code(
             "PROJECT_NOT_FOUND",
             format!("工程不存在：{id}"),
@@ -323,26 +323,13 @@ pub async fn update_project(
         Some(d) => d.trim().to_string(),
         None => old_description,
     };
-    let status = match &input.status {
-        Some(raw) => {
-            let next = normalize_project_status(Some(raw.as_str()))?;
-            if stock_consumed != 0 && next != old_status {
-                return Err(AppError::conflict(
-                    "PROJECT_CONSUMED",
-                    "该工程已装配扣减库存，不能切换状态；如需调整请先撤销扣减",
-                ));
-            }
-            next.to_string()
-        }
-        None => old_status,
-    };
+    normalize_project_status(input.status.as_deref())?;
     let now = now_iso();
     let res = sqlx::query(
-        "UPDATE projects SET name = ?, description = ?, status = ?, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET name = ?, description = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&name)
     .bind(&description)
-    .bind(&status)
     .bind(&now)
     .bind(id)
     .execute(&mut *tx)
@@ -470,8 +457,14 @@ pub async fn load_project_detail(
             confirm_status: r.confirm_status,
             created_at: r.created_at,
             updated_at: r.updated_at,
+            is_shortage: false,
+            shortage_qty: 0,
             part,
         });
+    }
+    for item in &mut items {
+        item.is_shortage = !project.stock_consumed && item.part.available_qty < 0;
+        item.shortage_qty = if item.is_shortage { -item.part.available_qty } else { 0 };
     }
     let assets = crate::repo::assets::list_asset_meta(conn, project_id).await?;
     Ok(ProjectDetail {
@@ -479,4 +472,116 @@ pub async fn load_project_detail(
         items,
         assets,
     })
+}
+
+/// 把工程 BOM 中尚未入库的物料加入物料库，并按本次填写的数量设置现有库存。
+///
+/// - 只允许工程 BOM 内出现的物料；
+/// - 已入库物料计入 `skipped`（不改变库存）；
+/// - 每个新入库物料写一条 `set` 类型库存流水（关联本工程）。
+pub async fn add_parts_to_library(
+    pool: &SqlitePool,
+    project_id: i64,
+    items: &[AddToLibraryItem],
+) -> Result<AddToLibraryResponse, AppError> {
+    let mut tx = pool.begin().await?;
+    ensure_project_exists(&mut tx, project_id).await?;
+    let project_parts: Vec<i64> =
+        sqlx::query_scalar("SELECT DISTINCT part_id FROM bom_items WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    let project_part_set: std::collections::HashSet<i64> = project_parts.into_iter().collect();
+    let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let batch_id = uuid::Uuid::new_v4().to_string();
+    let mut requested_ids: Vec<i64> = Vec::new();
+    let mut added = 0i64;
+    let mut skipped = 0i64;
+    for item in items {
+        if !(1..=crate::repo::stock::MAX_STOCK_QTY).contains(&item.qty) {
+            return Err(AppError::bad_request(
+                "INVALID_QTY",
+                format!(
+                    "入库数量必须在 1 到 {} 之间",
+                    crate::repo::stock::MAX_STOCK_QTY
+                ),
+            ));
+        }
+        if !project_part_set.contains(&item.part_id) {
+            return Err(AppError::bad_request(
+                "PART_NOT_IN_PROJECT",
+                format!("物料 {} 不在该工程 BOM 中", item.part_id),
+            ));
+        }
+        if !seen.insert(item.part_id) {
+            continue;
+        }
+        requested_ids.push(item.part_id);
+        if stock_library_part(&mut tx, &batch_id, Some(project_id), item.part_id, item.qty).await? {
+            added += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    touch_project(&mut tx, project_id).await?;
+    tx.commit().await?;
+    let mut conn = pool.acquire().await?;
+    let parts = crate::repo::parts::load_parts(&mut conn, &requested_ids).await?;
+    Ok(AddToLibraryResponse {
+        added,
+        skipped,
+        parts,
+    })
+}
+
+/// 仅首次入库时登记实物，重复导入不修改库存。
+pub(crate) async fn stock_library_part(
+    conn: &mut SqliteConnection,
+    batch_id: &str,
+    project_id: Option<i64>,
+    part_id: i64,
+    qty: i64,
+) -> Result<bool, AppError> {
+    let old: Option<i64> = sqlx::query_scalar(
+        "SELECT stock_qty FROM parts WHERE id = ? AND in_library = 0",
+    )
+    .bind(part_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(old) = old else { return Ok(false) };
+    if !(0..=crate::repo::stock::MAX_STOCK_QTY).contains(&qty) {
+        return Err(AppError::bad_request("INVALID_QTY", "合并后的入库数量超出允许范围"));
+    }
+    sqlx::query("UPDATE parts SET in_library = 1, stock_qty = ?, updated_at = ? WHERE id = ?")
+        .bind(qty)
+        .bind(now_iso())
+        .bind(part_id)
+        .execute(&mut *conn)
+        .await?;
+    if qty != old {
+        crate::repo::stock::write_movement(
+            conn, batch_id, part_id, project_id, qty - old, "set", "添加到物料库",
+        ).await?;
+    }
+    Ok(true)
+}
+
+/// 读取工程的 PCB 3D 模型 JSON；无模型/工程不存在分别返回 404。
+pub async fn load_board_model(pool: &SqlitePool, project_id: i64) -> Result<String, AppError> {
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT board_model FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await?;
+    match row {
+        None => Err(AppError::not_found_code(
+            "PROJECT_NOT_FOUND",
+            format!("工程不存在：{project_id}"),
+        )),
+        Some(Some(json)) if !json.trim().is_empty() => Ok(json),
+        Some(_) => Err(AppError::not_found_code(
+            "BOARD3D_NOT_FOUND",
+            "该工程没有可用的 PCB 3D 数据",
+        )),
+    }
 }

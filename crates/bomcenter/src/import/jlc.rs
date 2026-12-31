@@ -54,6 +54,8 @@ pub struct JlcParsed {
     pub stats: PreviewStats,
     /// 工程图片资产（原理图 / PCB 预览图），CSV/Excel 没有。
     pub assets: Vec<ExtractedAsset>,
+    /// PCB 3D 模型（JSON 值）；没有 PCB 数据时为 None。
+    pub board_model: Option<serde_json::Value>,
 }
 
 /// ZIP 容器解析结果：嘉立创工程或内嵌的表格工作簿。
@@ -330,7 +332,9 @@ pub fn parse_jlc_streams(streams: &[&str]) -> Result<JlcParsed, AppError> {
     for stream in streams {
         parse_stream(stream, &mut state);
     }
-    Ok(build_jlc_rows(&state))
+    let mut parsed = build_jlc_rows(&state);
+    parsed.board_model = crate::import::jlc_pcb::parse_jlc_board(streams);
+    Ok(parsed)
 }
 
 /// 单个 `.esch` / `.esch2` 文本解析：首行必须是 `{...}||...` 记录格式。
@@ -680,10 +684,11 @@ fn build_jlc_rows(state: &RawParse) -> JlcParsed {
         warnings,
         stats,
         assets: Vec::new(),
+        board_model: None,
     }
 }
 
-fn merge_group_row(dst: &mut PreviewRow, src: PreviewRow) {
+pub(crate) fn merge_group_row(dst: &mut PreviewRow, src: PreviewRow) {
     dst.designators = crate::import::table::merge_designators(&dst.designators, &src.designators);
     dst.qty = designator::count_designators(&dst.designators) as i64;
     for (key, value) in src.attributes {
@@ -721,7 +726,8 @@ fn strip_known_extension(name: &str) -> &str {
     let lower = name.to_lowercase();
     for ext in [
         ".epro2", ".epro", ".eprj3", ".eprj2", ".eprj", ".esch2", ".esch", ".csv", ".xlsx",
-        ".xls", ".xlsb", ".ods",
+        ".xls", ".xlsb", ".ods", ".kicad_pcb", ".kicad_sch", ".kicad_pro", ".schdoc",
+        ".pcbdoc", ".prjpcb", ".sch", ".brd", ".kicad_sch.zip", ".zip",
     ] {
         if lower.ends_with(ext) {
             return &name[..name.len() - ext.len()];
@@ -858,7 +864,7 @@ fn default_asset_name(kind: &str, doc_uuid: &str) -> String {
 }
 
 /// 读取图片宽高（WebP / PNG / JPEG），只解析文件头，不依赖第三方库。
-fn image_dimensions(data: &[u8], mime: &str) -> (Option<i64>, Option<i64>) {
+pub(crate) fn image_dimensions(data: &[u8], mime: &str) -> (Option<i64>, Option<i64>) {
     match mime {
         "image/png" => png_dimensions(data),
         "image/jpeg" => jpeg_dimensions(data),

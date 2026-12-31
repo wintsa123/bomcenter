@@ -40,7 +40,7 @@ pub struct Usage {
     pub project_name: String,
     pub qty: i64,
     pub designators: String,
-    /// 工程状态：active | draft
+    /// 工程状态：active
     pub project_status: String,
     /// 该工程是否已装配扣减库存
     pub consumed: bool,
@@ -65,6 +65,9 @@ pub struct Part {
     pub reserved_qty: i64,
     /// 可用量 = 现有库存 - 已占用（可为负）
     pub available_qty: i64,
+    /// 是否已加入物料库（false = 由工程导入生成、尚未入库，不在物料库列表中显示）
+    #[serde(default)]
+    pub in_library: bool,
     pub attributes: Vec<AttributeValue>,
     pub usage: Vec<Usage>,
     pub created_at: String,
@@ -230,7 +233,7 @@ pub struct ProjectSummary {
     pub description: String,
     pub source_type: String,
     pub source_file: String,
-    /// active | draft
+    /// active
     pub status: String,
     /// 是否已装配扣减库存
     pub stock_consumed: bool,
@@ -242,8 +245,14 @@ pub struct ProjectSummary {
     pub category_count: i64,
     /// 工程图片资产数量
     pub asset_count: i64,
-    /// 缺料行数（已扣减工程为 0；active 看全局可用量是否为负；draft 看本工程需求是否超过可用量）
+    /// 缺料行数（已扣减工程为 0；active 看全局可用量是否为负）
     pub shortage_count: i64,
+    /// 本工程 BOM 中尚未加入物料库的物料数
+    #[serde(default)]
+    pub pending_part_count: i64,
+    /// 是否存在可查看的 PCB 3D 模型
+    #[serde(default)]
+    pub has_board_model: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -260,6 +269,12 @@ pub struct BomItem {
     pub confirm_status: String,
     pub created_at: String,
     pub updated_at: String,
+    /// 本行是否缺料（与工程 shortage_count 口径一致）
+    #[serde(default)]
+    pub is_shortage: bool,
+    /// 缺料数量（不缺料时为 0）
+    #[serde(default)]
+    pub shortage_qty: i64,
     pub part: Part,
 }
 
@@ -291,7 +306,7 @@ pub struct ProjectAssetMeta {
 pub struct ProjectCreate {
     pub name: String,
     pub description: Option<String>,
-    /// active | draft，缺省 active
+    /// active，缺省 active
     pub status: Option<String>,
 }
 
@@ -299,7 +314,7 @@ pub struct ProjectCreate {
 pub struct ProjectPatch {
     pub name: Option<String>,
     pub description: Option<String>,
-    /// active | draft；草稿转正式、正式转草稿（仅未扣减工程）
+    /// active（兼容字段）
     pub status: Option<String>,
 }
 
@@ -337,8 +352,6 @@ pub struct Stats {
     pub total_stock: i64,
     /// 可用量 <= 0 的物料数（含缺货与被占满）
     pub low_stock_parts: i64,
-    /// 草稿工程数
-    pub draft_projects: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,6 +539,28 @@ pub struct PreviewResponse {
     pub suggested_project_name: String,
     /// 工程图片资产（嘉立创工程包内 IMAGE/<docUuid>.webp 等），CSV/Excel 为空
     pub assets: Vec<PreviewAsset>,
+    /// 是否解析出可查看的 PCB 3D 模型
+    #[serde(default)]
+    pub has_board_model: bool,
+}
+
+/// 添加到物料库请求：每个物料一项，qty 为本次入库的现有库存数量。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddToLibraryRequest {
+    pub items: Vec<AddToLibraryItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddToLibraryItem {
+    pub part_id: i64,
+    pub qty: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddToLibraryResponse {
+    pub added: i64,
+    pub skipped: i64,
+    pub parts: Vec<Part>,
 }
 
 /// 暂存阶段的工程图片资产（用于导入向导预览；字节走 /api/import/preview-asset/{token}/{key}）。
@@ -586,8 +621,6 @@ pub struct ImportCommitRequest {
     pub project: ProjectSpec,
     pub mode: ImportMode,
     pub target_project_id: Option<i64>,
-    /// true = 导入为草稿工程（不占用库存）；仅新建模式生效，覆盖/合并模式为保持工程状态
-    pub as_draft: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

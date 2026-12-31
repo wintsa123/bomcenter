@@ -1,4 +1,4 @@
-//! 0.2.0 新功能集成测试：库存（设置/增减/流水/筛选）、工程状态（草稿/扣减/撤销/锁定）、
+//! 0.2.0 新功能集成测试：库存（设置/增减/流水/筛选）、工程状态（扣减/撤销/锁定）、
 //! 设置与 MCP（鉴权、JSON-RPC、9 个工具）、工程图片资产（epro2 提取 → 预览 → 提交 → 读取）。
 //!
 //! 每个测试使用独立临时 SQLite 库与 `tower::ServiceExt::oneshot`，不占用端口。
@@ -179,7 +179,23 @@ impl TestApp {
     }
 
     /// 给工程加一行 BOM（已有物料）。
+    /// 加 BOM 行。0.3.0 起数量 = 位号数：这里把 `qty` 展开成 `qty` 个位号（前缀取 `designators`
+    /// 的首字母，序号从 1 开始；若传入的位号数已等于 qty 则沿用原位号）。
     async fn add_item(&self, project_id: i64, part_id: i64, qty: i64, designators: &str) -> Value {
+        let existing = bom_test_designator_count(designators);
+        let designators = if existing == qty as usize {
+            designators.to_string()
+        } else {
+            let prefix = designators
+                .chars()
+                .find(|c| c.is_ascii_alphabetic())
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "X".to_string());
+            (1..=qty.max(1))
+                .map(|i| format!("{prefix}{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         let r = self
             .post(
                 &format!("/api/projects/{project_id}/items"),
@@ -271,6 +287,27 @@ fn assert_status(resp: &Resp, expected: StatusCode, ctx: &str) {
         resp.status.as_u16(),
         String::from_utf8_lossy(&resp.body)
     );
+}
+
+/// 粗略统计位号串中的位号数量（支持逗号分隔与 `R1-R5` 区间）。
+fn bom_test_designator_count(raw: &str) -> usize {
+    let mut count = 0usize;
+    for part in raw.split([',', '，', ' ', ';']) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = part.split_once('-') {
+            let na: u64 = a.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0);
+            let nb: u64 = b.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0);
+            if nb >= na && na > 0 {
+                count += (nb - na + 1) as usize;
+                continue;
+            }
+        }
+        count += 1;
+    }
+    count
 }
 
 fn num(v: &Value) -> i64 {
@@ -495,7 +532,7 @@ async fn stock_filters_and_sorting() {
         .collect();
     assert_eq!(ids, vec![num(&b["id"])]);
 
-    // stock=all 等价于不筛选。
+    // stock=all 表示所有库存状态（含可用量 <= 0 的物料）；不传 stock 时默认隐藏可用量 <= 0 的。
     let list = t.get_json("/api/parts?stock=all&page_size=100").await;
     assert_eq!(list["items"].as_array().unwrap().len(), 4);
 
@@ -503,34 +540,45 @@ async fn stock_filters_and_sorting() {
     let r = t.get("/api/parts?stock=weird").await;
     assert_status(&r, StatusCode::BAD_REQUEST, "非法 stock 参数");
 
-    // 排序：available 升序 → B(-5) 最前；available 降序 → A(100) 最前。
-    let list = t.get_json("/api/parts?sort=available&order=asc&page_size=100").await;
+    // 排序（带 stock=all 以包含可用量 <= 0 的物料）：
+    // available 升序 → B(-5) 最前；available 降序 → A(100) 最前。
+    let list = t
+        .get_json("/api/parts?stock=all&sort=available&order=asc&page_size=100")
+        .await;
     assert_eq!(num(&list["items"][0]["id"]), num(&b["id"]));
-    let list = t.get_json("/api/parts?sort=available&order=desc&page_size=100").await;
+    let list = t
+        .get_json("/api/parts?stock=all&sort=available&order=desc&page_size=100")
+        .await;
     assert_eq!(num(&list["items"][0]["id"]), num(&a["id"]));
     // 排序：stock 降序 → A(100) 最前。
-    let list = t.get_json("/api/parts?sort=stock&order=desc&page_size=100").await;
+    let list = t
+        .get_json("/api/parts?stock=all&sort=stock&order=desc&page_size=100")
+        .await;
     assert_eq!(num(&list["items"][0]["id"]), num(&a["id"]));
     // 排序：stock 升序 → C(0) 最前。
-    let list = t.get_json("/api/parts?sort=stock&order=asc&page_size=100").await;
+    let list = t
+        .get_json("/api/parts?stock=all&sort=stock&order=asc&page_size=100")
+        .await;
     assert_eq!(num(&list["items"][0]["id"]), num(&c["id"]));
     // 排序：reserved 降序 → D(20) 最前。
-    let list = t.get_json("/api/parts?sort=reserved&order=desc&page_size=100").await;
+    let list = t
+        .get_json("/api/parts?stock=all&sort=reserved&order=desc&page_size=100")
+        .await;
     assert_eq!(num(&list["items"][0]["id"]), num(&d["id"]));
 }
 
 // ---------------------------------------------------------------------------
-// 3. 占用口径：草稿不占库存、扣减后不占、缺料统计
+// 3. 占用口径：扣减后不占、缺料统计
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn reservation_draft_semantics_and_shortage_counts() {
+async fn reservation_semantics_and_shortage_counts() {
     let t = setup().await;
     let part = t.create_part("100nF", "0603", 10).await;
     let pid = num(&part["id"]);
 
-    // 正式工程 A 占 4 → reserved 4 / available 6。
-    let pa = t.create_project("正式工程A", None).await;
+    // 工程 A 占 4 → reserved 4 / available 6。
+    let pa = t.create_project("工程A", None).await;
     let pa_id = num(&pa["id"]);
     assert_eq!(pa["status"], "active");
     assert_eq!(pa["stock_consumed"], false);
@@ -541,23 +589,6 @@ async fn reservation_draft_semantics_and_shortage_counts() {
     assert_eq!(num(&p["reserved_qty"]), 4);
     assert_eq!(num(&p["available_qty"]), 6);
 
-    // 草稿工程 D 要 8：不占库存，但缺料行数 = 1（8 > 可用 6）。
-    let pd = t.create_project("草稿工程D", Some("draft")).await;
-    let pd_id = num(&pd["id"]);
-    assert_eq!(pd["status"], "draft");
-    t.add_item(pd_id, pid, 8, "C2").await;
-
-    let p = t.get_json(&format!("/api/parts/{pid}")).await;
-    assert_eq!(num(&p["reserved_qty"]), 4, "草稿不占用库存");
-    assert_eq!(num(&p["available_qty"]), 6);
-    // usage 里能看到草稿工程状态。
-    let usage = p["usage"].as_array().unwrap();
-    let draft_usage = usage
-        .iter()
-        .find(|u| u["project_id"] == json!(pd_id))
-        .expect("草稿工程应出现在 usage 中");
-    assert_eq!(draft_usage["project_status"], "draft");
-    assert_eq!(draft_usage["consumed"], false);
 
     let list = t.get_json("/api/projects").await;
     let projects = list.as_array().unwrap();
@@ -567,14 +598,9 @@ async fn reservation_draft_semantics_and_shortage_counts() {
         .expect("工程 A");
     assert_eq!(num(&sa["shortage_count"]), 0);
     assert_eq!(num(&sa["asset_count"]), 0);
-    let sd = projects
-        .iter()
-        .find(|x| x["id"] == json!(pd_id))
-        .expect("工程 D");
-    assert_eq!(num(&sd["shortage_count"]), 1, "草稿需求 8 > 可用 6");
 
-    // 正式工程 B 也占 8：reserved 变 12，available -2；正式工程 A、B 都缺料。
-    let pb = t.create_project("正式工程B", None).await;
+    // 工程 B 也占 8：reserved 变 12，available -2；工程 A、B 都缺料。
+    let pb = t.create_project("工程B", None).await;
     let pb_id = num(&pb["id"]);
     t.add_item(pb_id, pid, 8, "C3").await;
     let p = t.get_json(&format!("/api/parts/{pid}")).await;
@@ -585,17 +611,16 @@ async fn reservation_draft_semantics_and_shortage_counts() {
     let projects = list.as_array().unwrap();
     for id in [pa_id, pb_id] {
         let s = projects.iter().find(|x| x["id"] == json!(id)).unwrap();
-        assert_eq!(num(&s["shortage_count"]), 1, "正式工程 {id} 应缺料");
+        assert_eq!(num(&s["shortage_count"]), 1, "工程 {id} 应缺料");
     }
 
-    // facets stats：total_stock / low_stock_parts / draft_projects。
+    // facets stats：total_stock / low_stock_parts。
     let facets = t.get_json("/api/facets").await;
     let stats = &facets["stats"];
     assert_eq!(num(&stats["parts"]), 1);
     assert_eq!(num(&stats["total_stock"]), 10);
     assert_eq!(num(&stats["low_stock_parts"]), 1, "可用量 -2 <= 0");
-    assert_eq!(num(&stats["draft_projects"]), 1);
-    assert_eq!(num(&stats["projects"]), 3);
+    assert_eq!(num(&stats["projects"]), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -687,13 +712,6 @@ async fn consume_unconsume_lock_and_force() {
     assert_status(&r, StatusCode::CONFLICT, "锁定后删行");
     assert_eq!(r.error_code(), "PROJECT_CONSUMED");
 
-    // 已扣减工程改状态（→ draft）也 409。
-    let r = t
-        .patch(&format!("/api/projects/{proj_id}"), json!({ "status": "draft" }))
-        .await;
-    assert_status(&r, StatusCode::CONFLICT, "锁定后改状态");
-    assert_eq!(r.error_code(), "PROJECT_CONSUMED");
-
     // 重复扣减 → 409 PROJECT_CONSUMED。
     let r = t
         .post(&format!("/api/projects/{proj_id}/consume"), json!({}))
@@ -732,14 +750,14 @@ async fn consume_unconsume_lock_and_force() {
     assert_status(&r, StatusCode::CONFLICT, "重复撤销");
     assert_eq!(r.error_code(), "PROJECT_NOT_CONSUMED");
 
-    // 解锁后可改 BOM。
+    // 解锁后可改 BOM。0.3.0：数量由位号数决定，改数量即改位号（C1..C5 → qty=5）
     let r = t
         .patch(
             &format!("/api/projects/{proj_id}/items/{item_id}"),
-            json!({ "qty": 5 }),
+            json!({ "designators": "C1,C2,C3,C4,C5" }),
         )
         .await;
-    assert_status(&r, StatusCode::OK, "解锁后改数量");
+    assert_status(&r, StatusCode::OK, "解锁后改位号（数量随位号数变化）");
     assert_eq!(num(&r.json()["qty"]), 5);
 
     // 库存不足：库存 3，需求 5 → 409 INSUFFICIENT_STOCK + details.shortages；不部分扣减。
@@ -791,16 +809,6 @@ async fn consume_unconsume_lock_and_force() {
     let p = t.get_json(&format!("/api/parts/{pid}")).await;
     assert_eq!(num(&p["stock_qty"]), 3);
 
-    // 草稿工程不能扣减 → 409 PROJECT_DRAFT。
-    let draft = t.create_project("草稿扣减测试", Some("draft")).await;
-    let draft_id = num(&draft["id"]);
-    t.add_item(draft_id, pid, 1, "C1").await;
-    let r = t
-        .post(&format!("/api/projects/{draft_id}/consume"), json!({}))
-        .await;
-    assert_status(&r, StatusCode::CONFLICT, "草稿扣减");
-    assert_eq!(r.error_code(), "PROJECT_DRAFT");
-
     // 空 BOM 工程扣减 → 400 EMPTY_BOM。
     let empty = t.create_project("空工程", None).await;
     let empty_id = num(&empty["id"]);
@@ -832,42 +840,16 @@ async fn consume_unconsume_lock_and_force() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. 工程状态：草稿 → 正式、正式 → 草稿、非法状态
+// 5. 工程状态：非法状态
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn project_status_transitions() {
+async fn projects_reject_obsolete_status() {
     let t = setup().await;
-    let part = t.create_part("22pF", "0402", 5).await;
-    let pid = num(&part["id"]);
-
-    // 手工新建草稿工程。
-    let draft = t.create_project("草稿转正式", Some("draft")).await;
-    let did = num(&draft["id"]);
-    assert_eq!(draft["status"], "draft");
-    t.add_item(did, pid, 2, "C1").await;
-
-    // 草稿不占库存。
-    let p = t.get_json(&format!("/api/parts/{pid}")).await;
-    assert_eq!(num(&p["reserved_qty"]), 0);
-
-    // 转为正式 → 占用 2。
-    let r = t
-        .patch(&format!("/api/projects/{did}"), json!({ "status": "active" }))
-        .await;
-    assert_status(&r, StatusCode::OK, "草稿转正式");
-    assert_eq!(r.json()["status"], "active");
-    let p = t.get_json(&format!("/api/parts/{pid}")).await;
-    assert_eq!(num(&p["reserved_qty"]), 2);
-
-    // 正式 → 草稿（未扣减允许）→ 占用归零。
-    let r = t
-        .patch(&format!("/api/projects/{did}"), json!({ "status": "draft" }))
-        .await;
-    assert_status(&r, StatusCode::OK, "正式转草稿");
-    assert_eq!(r.json()["status"], "draft");
-    let p = t.get_json(&format!("/api/parts/{pid}")).await;
-    assert_eq!(num(&p["reserved_qty"]), 0);
+    let project = t.create_project("测试工程", None).await;
+    let did = num(&project["id"]);
+    let r = t.patch(&format!("/api/projects/{did}"), json!({"status": "draft"})).await;
+    assert_status(&r, StatusCode::BAD_REQUEST, "禁止切换为旧状态");
 
     // 非法状态 → 400 INVALID_PROJECT_STATUS。
     let r = t
@@ -881,7 +863,6 @@ async fn project_status_transitions() {
     assert_status(&r, StatusCode::BAD_REQUEST, "创建时非法状态");
     assert_eq!(r.error_code(), "INVALID_PROJECT_STATUS");
 
-    // 导入为草稿：as_draft=true 的新建工程 → status=draft。
     let csv = "序号,数量,位号,数值或型号,封装\n1,2,C1,22pF,0402\n";
     let req = Request::builder()
         .method(Method::POST)
@@ -900,18 +881,18 @@ async fn project_status_transitions() {
             "/api/import/commit",
             json!({
                 "token": token,
-                "project": { "name": "导入草稿工程", "description": "" },
+                "project": { "name": "兼容旧版导入", "description": "" },
                 "mode": "create",
                 "as_draft": true
             }),
         )
         .await;
-    assert_status(&r, StatusCode::OK, "提交导入为草稿");
+    assert_status(&r, StatusCode::OK, "忽略旧版标志");
     let committed = r.json();
     let new_id = num(&committed["project_id"]);
     assert_eq!(num(&committed["assets_saved"]), 0);
     let detail = t.get_json(&format!("/api/projects/{new_id}")).await;
-    assert_eq!(detail["project"]["status"], "draft");
+    assert_eq!(detail["project"]["status"], "active");
     assert_eq!(num(&detail["project"]["total_qty"]), 2);
 }
 
@@ -981,7 +962,7 @@ async fn settings_defaults_patch_rotate_and_mcp_info() {
         "list_projects",
         "get_project_bom",
         "check_bom",
-        "save_draft_bom",
+        "save_bom",
         "get_guides",
     ] {
         assert!(names.contains(&expected), "缺少工具 {expected}");
@@ -990,7 +971,7 @@ async fn settings_defaults_patch_rotate_and_mcp_info() {
         assert!(tool["description"].as_str().unwrap().len() > 10);
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(tool["readOnly"].is_boolean());
-        if tool["name"] == "save_draft_bom" {
+        if tool["name"] == "save_bom" {
             assert_eq!(tool["readOnly"], false);
         } else {
             assert_eq!(tool["readOnly"], true);
@@ -1129,7 +1110,7 @@ async fn mcp_auth_and_protocol() {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(tool["annotations"]["readOnlyHint"].is_boolean());
     }
-    let save = tools.iter().find(|x| x["name"] == "save_draft_bom").unwrap();
+    let save = tools.iter().find(|x| x["name"] == "save_bom").unwrap();
     assert_eq!(save["annotations"]["readOnlyHint"], false);
 
     // 未知方法 → -32601。
@@ -1213,7 +1194,7 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     // 准备数据：
     // - 10kΩ 0603 stock 100（无占用）
     // - 10kΩ 0603 stock 10（另一颗，无占用，可做替代）
-    // - 100nF 0603 stock 20，被正式工程占 20 → available 0
+    // - 100nF 0603 stock 20，被工程占 20 → available 0
     let p1 = t.create_part_mpn("10kΩ", "0603", 100, "RC0603-10K-A").await;
     let p1_id = num(&p1["id"]);
     let p2 = t.create_part_mpn("10kΩ", "0603", 10, "RC0603-10K-B").await;
@@ -1232,7 +1213,6 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     assert_eq!(num(&ov["stats"]["projects"]), 1);
     assert_eq!(num(&ov["stats"]["total_stock"]), 130);
     assert_eq!(num(&ov["stats"]["low_stock_parts"]), 1, "100nF 被占满");
-    assert_eq!(num(&ov["stats"]["draft_projects"]), 0);
     assert!(ov["stock_semantics"]["available_qty"]
         .as_str()
         .unwrap()
@@ -1313,7 +1293,9 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     let c_line = lines.iter().find(|l| l["value"] == "100nF").unwrap();
     assert_eq!(num(&c_line["stock_qty"]), 20);
     assert_eq!(num(&c_line["available_qty"]), 0);
-    assert_eq!(c_line["designators"], "C1");
+    // 0.3.0：add_item helper 将 qty=20 展开为 20 个位号 C1..C20
+    assert_eq!(c_line["designators"].as_str().unwrap().split(',').count(), 20);
+    assert!(c_line["designators"].as_str().unwrap().starts_with("C1,"));
 
     let text = t
         .mcp_tool_err(&token, "get_project_bom", json!({ "project_name": "不存在工程" }))
@@ -1330,11 +1312,11 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
 }
 
 // ---------------------------------------------------------------------------
-// 9. MCP 工具：check_bom 与 save_draft_bom
+// 9. MCP 工具：check_bom 与 save_bom
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn mcp_check_bom_and_save_draft_bom() {
+async fn mcp_check_bom_and_save_bom() {
     let t = setup().await;
     let token = t.enable_mcp().await;
 
@@ -1423,12 +1405,12 @@ async fn mcp_check_bom_and_save_draft_bom() {
         .await;
     assert!(text.contains("qty"), "错误文本：{text}");
 
-    // save_draft_bom：只匹配已有物料、不建物料、不扣库存、不占库存。
+    // save_bom：只匹配已有物料、不建物料、不扣库存、计入占用。
     let before_parts = num(&t.get_json("/api/facets").await["stats"]["parts"]);
     let res = t
         .mcp_tool(
             &token,
-            "save_draft_bom",
+            "save_bom",
             json!({
                 "project_name": "AI 新主板 RevA",
                 "description": "由 MCP 生成",
@@ -1442,7 +1424,7 @@ async fn mcp_check_bom_and_save_draft_bom() {
         )
         .await;
     let new_id = num(&res["project_id"]);
-    assert_eq!(res["status"], "draft");
+    assert_eq!(res["status"], "active");
     assert_eq!(num(&res["lines_created"]), 2);
     assert_eq!(num(&res["matched_lines"]), 2);
     assert_eq!(res["unmatched_lines"].as_array().unwrap().len(), 1);
@@ -1451,12 +1433,12 @@ async fn mcp_check_bom_and_save_draft_bom() {
     assert_eq!(shortages.len(), 1, "100nF 需求 30 > 可用 20");
     assert_eq!(num(&shortages[0]["part_id"]), p3_id);
     assert_eq!(num(&shortages[0]["required"]), 30);
-    assert_eq!(num(&shortages[0]["available_qty"]), 20);
+    assert_eq!(num(&shortages[0]["available_qty"]), -10);
     assert_eq!(num(&shortages[0]["shortage"]), 10);
 
-    // 数据库校验：草稿工程、source_type=mcp、说明合并 note、不建新物料、库存不变、不占库存。
+    // 数据库校验：工程、source_type=mcp、说明合并 note、不建新物料、库存不变、计入占用。
     let detail = t.get_json(&format!("/api/projects/{new_id}")).await;
-    assert_eq!(detail["project"]["status"], "draft");
+    assert_eq!(detail["project"]["status"], "active");
     assert_eq!(detail["project"]["source_type"], "mcp");
     assert_eq!(detail["project"]["stock_consumed"], false);
     assert_eq!(detail["project"]["description"], "由 MCP 生成\n\n仅用库存现有料");
@@ -1465,19 +1447,17 @@ async fn mcp_check_bom_and_save_draft_bom() {
     assert_eq!(
         num(&t.get_json("/api/facets").await["stats"]["parts"]),
         before_parts,
-        "save_draft_bom 不应创建物料"
+        "save_bom 不应创建物料"
     );
     let p1_now = t.get_json(&format!("/api/parts/{p1_id}")).await;
     assert_eq!(num(&p1_now["stock_qty"]), 100);
-    assert_eq!(num(&p1_now["reserved_qty"]), 0, "草稿不占库存");
-    let p3_now = t.get_json(&format!("/api/parts/{p3_id}")).await;
-    assert_eq!(num(&p3_now["reserved_qty"]), 0);
 
+    assert_eq!(num(&p1_now["reserved_qty"]), 12);
     // 重名 → isError（PROJECT_NAME_EXISTS）。
     let text = t
         .mcp_tool_err(
             &token,
-            "save_draft_bom",
+            "save_bom",
             json!({
                 "project_name": "AI 新主板 RevA",
                 "items": [{ "value": "10kΩ", "package": "0603", "qty": 1 }]
@@ -1488,25 +1468,18 @@ async fn mcp_check_bom_and_save_draft_bom() {
 
     // 非法参数。
     let text = t
-        .mcp_tool_err(&token, "save_draft_bom", json!({ "items": [] }))
+        .mcp_tool_err(&token, "save_bom", json!({ "items": [] }))
         .await;
     assert!(text.contains("project_name"), "错误文本：{text}");
     let text = t
         .mcp_tool_err(
             &token,
-            "save_draft_bom",
+            "save_bom",
             json!({ "project_name": "   ", "items": [{ "value": "10kΩ", "qty": 1 }] }),
         )
         .await;
     assert!(text.contains("project_name"), "错误文本：{text}");
 
-    // 转为正式后开始占用库存。
-    let r = t
-        .patch(&format!("/api/projects/{new_id}"), json!({ "status": "active" }))
-        .await;
-    assert_status(&r, StatusCode::OK, "草稿转正式");
-    let p1_now = t.get_json(&format!("/api/parts/{p1_id}")).await;
-    assert_eq!(num(&p1_now["reserved_qty"]), 12);
     let p3_now = t.get_json(&format!("/api/parts/{p3_id}")).await;
     assert_eq!(num(&p3_now["reserved_qty"]), 30);
     assert_eq!(num(&p3_now["available_qty"]), -10);
@@ -1683,7 +1656,7 @@ async fn project_assets_preview_commit_fetch_replace_merge() {
     assert_status(&r, StatusCode::BAD_REQUEST, "非法 token");
     assert_eq!(r.error_code(), "INVALID_TOKEN");
 
-    // 3) 提交（新建，正式工程）→ assets_saved=2；工程详情带 assets；可读取字节。
+    // 3) 提交（新建，工程）→ assets_saved=2；工程详情带 assets；可读取字节。
     let r = t
         .post(
             "/api/import/commit",

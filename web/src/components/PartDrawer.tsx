@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Alert, Button, Drawer, Empty, Spin, Tag, Typography } from 'antd';
-import { EditOutlined, SwapOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { Alert, Button, Drawer, Empty, Spin, Tag, Typography, Upload, message } from 'antd';
+import {
+  DeleteOutlined,
+  EditOutlined,
+  SwapOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { apiGet, errorMessage } from '../api/client';
+import { apiDelete, apiGet, apiUpload, errorMessage } from '../api/client';
 import type { AttributeDef, Part, StockMovementsResponse } from '../api/types';
 import {
   displayAttrValue,
@@ -14,11 +19,10 @@ import {
   movementKindColor,
   movementKindLabel,
   orderPartAttributes,
-  stockBadgeText,
   stockStatus,
-  stockStatusLabel,
 } from './partUtils';
 import StockAdjustModal from './StockAdjustModal';
+import PartThumb from './PartThumb';
 import './bom-ui.css';
 // 库存概览 / 库存流水 / 卡片样式都在 parts.css（工程 BOM 页也会打开本抽屉，显式引入避免依赖页面加载顺序）。
 import '../pages/parts/parts.css';
@@ -56,6 +60,10 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
   const partId = part?.id;
   const viewportWidth = useViewportWidth();
   const [adjustOpen, setAdjustOpen] = useState(false);
+  const [imageVersion, setImageVersion] = useState(0);
+  const [imageUploading, setImageUploading] = useState(false);
+  const queryClient = useQueryClient();
+  const lastPartIdRef = useRef<number | undefined>(undefined);
 
   // 懒加载最新详情；列表中的 part 作为 initialData，打开时仍会拉取一次（staleTime: 0）
   const detailQuery = useQuery<Part>({
@@ -78,7 +86,51 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
   // 切换物料时关闭库存弹窗
   useEffect(() => {
     setAdjustOpen(false);
+    lastPartIdRef.current = partId;
   }, [partId]);
+
+  const refreshImage = () => {
+    setImageVersion((v) => v + 1);
+  };
+
+  const handleUploadImage = async (file: File) => {
+    if (!partId) return;
+    if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
+      message.error('仅支持 PNG / JPEG / WebP / GIF 图片');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      message.error('图片不能超过 2MB');
+      return;
+    }
+    const form = new FormData();
+    form.append('file', file);
+    setImageUploading(true);
+    try {
+      await apiUpload<Part>(`parts/${partId}/image`, form, 'PUT');
+      refreshImage();
+      queryClient.invalidateQueries({ queryKey: ['part', partId] });
+      message.success('图片已上传');
+    } catch (err) {
+      message.error(errorMessage(err));
+    } finally {
+      setImageUploading(false);
+    }
+  };
+
+  const handleResetImage = async () => {
+    if (!partId) return;
+    setImageUploading(true);
+    try {
+      await apiDelete(`parts/${partId}/image`);
+      refreshImage();
+      message.success('已重置为自动抓取图片');
+    } catch (err) {
+      message.error(errorMessage(err));
+    } finally {
+      setImageUploading(false);
+    }
+  };
 
   const current = detailQuery.data ?? part;
   const attributes = useMemo(
@@ -87,9 +139,7 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
   );
   const usage = current?.usage ?? [];
   const movements = movementsQuery.data?.items ?? [];
-  const status = current
-    ? stockStatus({ stock_qty: current.stock_qty, available_qty: current.available_qty })
-    : 'ok';
+  const status = current ? stockStatus(current) : 'ok';
   // 窄屏取视口宽度，宽屏固定 600
   const drawerWidth = Math.min(600, Math.max(280, viewportWidth));
 
@@ -170,27 +220,58 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
             )}
 
             <div className="part-drawer-hero">
-              <div className="part-drawer-value">{current.value || '（无型号）'}</div>
-              <div className="part-drawer-tags">
-                <Tag color="blue">{current.category_name || '未分类'}</Tag>
-                {current.package && <Tag>{current.package}</Tag>}
-                {current.manufacturer && <Tag>{current.manufacturer}</Tag>}
-                {usage.length > 0 ? (
-                  <Tag color="green">用于 {usage.length} 个工程</Tag>
-                ) : (
-                  <Tag>未使用</Tag>
+              <div className="part-drawer-image">
+                <PartThumb
+                  partId={current.id}
+                  alt={current.value || '物料图片'}
+                  className="part-drawer-thumb"
+                  version={imageVersion}
+                />
+                <div className="part-drawer-image-actions">
+                  <Upload
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    showUploadList={false}
+                    beforeUpload={(file) => {
+                      void handleUploadImage(file as File);
+                      return false;
+                    }}
+                  >
+                    <Button size="small" icon={<UploadOutlined />} loading={imageUploading}>
+                      上传图片
+                    </Button>
+                  </Upload>
+                  <Button
+                    size="small"
+                    icon={<DeleteOutlined />}
+                    loading={imageUploading}
+                    onClick={() => void handleResetImage()}
+                  >
+                    重置
+                  </Button>
+                </div>
+              </div>
+              <div className="part-drawer-hero-main">
+                <div className="part-drawer-value">{current.value || '（无型号）'}</div>
+                <div className="part-drawer-tags">
+                  <Tag color="blue">{current.category_name || '未分类'}</Tag>
+                  {current.package && <Tag>{current.package}</Tag>}
+                  {current.manufacturer && <Tag>{current.manufacturer}</Tag>}
+                  {usage.length > 0 ? (
+                    <Tag color="green">用于 {usage.length} 个工程</Tag>
+                  ) : (
+                    <Tag>未使用</Tag>
+                  )}
+                </div>
+                {current.description && (
+                  <div className="part-drawer-desc">{current.description}</div>
                 )}
               </div>
-              {current.description && (
-                <div className="part-drawer-desc">{current.description}</div>
-              )}
             </div>
 
             {/* 库存概览 */}
             <div className="part-drawer-section">
               <div className="part-drawer-section-title">
                 <span>库存</span>
-                <span className="muted">（可用 = 现有 − 已占用）</span>
                 <span className="part-drawer-section-action">
                   <Button size="small" icon={<SwapOutlined />} onClick={() => setAdjustOpen(true)}>
                     调整库存
@@ -198,22 +279,10 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
                 </span>
               </div>
               <div className="stock-overview">
-                <div className="stock-overview-cell">
-                  <div className="stock-overview-label">现有</div>
+                <div className={`stock-overview-cell stock-tone-${status}`}>
+                  <div className="stock-overview-label">现有库存</div>
                   <div className="stock-overview-value">{formatCount(current.stock_qty)}</div>
                 </div>
-                <div className="stock-overview-cell">
-                  <div className="stock-overview-label">已占用</div>
-                  <div className="stock-overview-value">{formatCount(current.reserved_qty)}</div>
-                </div>
-                <div className={`stock-overview-cell stock-tone-${status}`}>
-                  <div className="stock-overview-label">可用</div>
-                  <div className="stock-overview-value">{formatCount(current.available_qty)}</div>
-                </div>
-              </div>
-              <div className="stock-overview-foot">
-                <span className={`stock-badge stock-badge-${status}`}>{stockBadgeText(current)}</span>
-                <span className="muted stock-overview-note">{stockStatusLabel(status)}</span>
               </div>
             </div>
 
@@ -336,11 +405,6 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
                           >
                             {item.project_name}
                           </Link>
-                          {item.project_status === 'draft' && (
-                            <Tag color="gold" className="usage-row-mark">
-                              草稿
-                            </Tag>
-                          )}
                           {item.consumed && (
                             <Tag color="blue" className="usage-row-mark">
                               已扣减

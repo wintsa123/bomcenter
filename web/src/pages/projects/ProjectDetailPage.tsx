@@ -1,14 +1,12 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App,
   Button,
   Empty,
-  Input,
   Modal,
   Popconfirm,
   Result,
-  Select,
   Space,
   Spin,
   Table,
@@ -17,19 +15,24 @@ import {
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
+import { AgGridReact } from 'ag-grid-react';
+import type {
+  CellContextMenuEvent,
+  ColDef,
+  GetRowIdParams,
+  ICellRendererParams,
+  RowClassRules,
+} from 'ag-grid-community';
 import {
   ArrowLeftOutlined,
-  CheckCircleOutlined,
   CloudUploadOutlined,
+  CompassOutlined,
   DeleteOutlined,
-  DownOutlined,
   DownloadOutlined,
   EditOutlined,
-  FilterOutlined,
+  InboxOutlined,
   MinusCircleOutlined,
   PlusOutlined,
-  RightOutlined,
-  SearchOutlined,
   UndoOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -38,7 +41,6 @@ import {
   ApiRequestError,
   apiDelete,
   apiGet,
-  apiPatch,
   apiPost,
   apiUrl,
   errorCode,
@@ -56,16 +58,14 @@ import type {
   UnconsumeResponse,
 } from '../../api/types';
 import AssetGallery from '../../components/AssetGallery';
-import AttributeFilter, { type AttrCondition } from '../../components/AttributeFilter';
-import { matchesAttrConditions } from '../../components/attrFilter';
+import AddToLibraryModal from '../../components/AddToLibraryModal';
+
 import BomItemFormModal from '../../components/BomItemFormModal';
 import PartDrawer from '../../components/PartDrawer';
 import PartFormModal from '../../components/PartFormModal';
 import ProjectFormModal from '../../components/ProjectFormModal';
-import QtyEditor from '../../components/QtyEditor';
 import { useAttributeDefsQuery, useCategoriesQuery } from '../../components/queries';
 import {
-  countDesignators,
   displayAttrValue,
   formatCount,
   formatDateTime,
@@ -84,13 +84,57 @@ interface ItemFormState {
   item: BomItem | null;
 }
 
-interface BomGroup {
-  key: number;
-  name: string;
-  order: number;
-  first: number;
-  items: BomItem[];
-  qty: number;
+/** 复制文本到剪贴板（优先 Clipboard API，降级到 execCommand）。 */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 继续走降级方案
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 把一行 BOM 整理为制表符分隔文本（便于粘贴到 Excel）。 */
+function bomRowToTsv(item: BomItem): string {
+  const part = item.part;
+  return [
+    item.designators,
+    String(item.qty),
+    part.value,
+    part.package,
+    part.mpn,
+    part.manufacturer,
+    part.supplier_part,
+    String(part.stock_qty),
+    item.assembly,
+    item.confirm_status,
+    item.note,
+  ].join('\t');
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  row: BomItem;
+  colId: string;
+  value: string;
 }
 
 interface StatusBadge {
@@ -100,11 +144,11 @@ interface StatusBadge {
 
 const LOCK_HINT = '该工程已装配扣减库存，BOM 已锁定；如需修改请先撤销扣减。';
 
-/** 工程状态标签：草稿 → 橙；已扣减 → 绿；其余（正式且未扣减）→ 蓝「待装配」。 */
+const Board3DViewer = lazy(() => import('../../components/Board3DViewer'));
+
 function projectStatusBadge(
-  project: Pick<ProjectSummary, 'status' | 'stock_consumed'>,
+  project: Pick<ProjectSummary, 'stock_consumed'>,
 ): StatusBadge {
-  if (project.status === 'draft') return { label: '草稿', color: 'orange' };
   if (project.stock_consumed) return { label: '已扣减', color: 'green' };
   return { label: '待装配', color: 'blue' };
 }
@@ -212,7 +256,6 @@ export default function ProjectDetailPage() {
   );
 
   // 状态派生（project 加载前为 undefined，按「未锁」处理）。
-  const isDraft = project?.status === 'draft';
   const isConsumed = project?.stock_consumed === true;
   const isLocked = isConsumed;
 
@@ -221,20 +264,16 @@ export default function ProjectDetailPage() {
     return [...list].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
   }, [facetsQuery.data, categoriesQuery.data]);
 
-  // ---- 本地筛选状态 ----
-  const [keyword, setKeyword] = useState('');
-  const [categoryIds, setCategoryIds] = useState<number[]>([]);
-  const [confirmFilter, setConfirmFilter] = useState('all');
-  const [attrConds, setAttrConds] = useState<AttrCondition[]>([]);
-  const [filterExpanded, setFilterExpanded] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<number, boolean>>({});
-
   // ---- 抽屉 / 弹窗状态 ----
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerPart, setDrawerPart] = useState<Part | null>(null);
   const [partFormOpen, setPartFormOpen] = useState(false);
   const [editingPart, setEditingPart] = useState<Part | null>(null);
   const [projectFormOpen, setProjectFormOpen] = useState(false);
+  const [viewer3dOpen, setViewer3dOpen] = useState(false);
+  const [addToLibraryOpen, setAddToLibraryOpen] = useState(false);
+  const gridRef = useRef<AgGridReact<BomItem>>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [itemForm, setItemForm] = useState<ItemFormState>({
     open: false,
     mode: 'create',
@@ -242,7 +281,6 @@ export default function ProjectDetailPage() {
   });
 
   // ---- 库存扣减 / 状态切换 ----
-  const [activating, setActivating] = useState(false);
   const [consuming, setConsuming] = useState(false);
   const [unconsuming, setUnconsuming] = useState(false);
   const [shortageDialog, setShortageDialog] = useState<{
@@ -250,105 +288,54 @@ export default function ProjectDetailPage() {
     message: string;
   } | null>(null);
 
-  // ---- 确认状态选项（来自当前工程实际数据）----
-  const statusOptions = useMemo(() => {
-    const values = new Set<string>();
-    let hasEmpty = false;
-    for (const item of items) {
-      const status = (item.confirm_status ?? '').trim();
-      if (status) values.add(status);
-      else hasEmpty = true;
-    }
-    const options: Array<{ value: string; label: string }> = [
-      { value: 'all', label: '全部确认状态' },
-    ];
-    for (const status of [...values].sort((a, b) => a.localeCompare(b, 'zh-CN'))) {
-      options.push({ value: status, label: status });
-    }
-    if (hasEmpty) options.push({ value: '__empty__', label: '（未填写）' });
-    return options;
-  }, [items]);
+  // 自定义右键菜单：复制单元格 / 复制整行 / 复制位号
+  const handleCellContextMenu = useCallback((event: CellContextMenuEvent<BomItem>) => {
+    const native = event.event as MouseEvent | undefined;
+    const row = event.data;
+    if (!row) return;
+    native?.preventDefault?.();
+    const colId = event.column?.getColId() ?? '';
+    const raw = event.value;
+    const value =
+      raw == null
+        ? ''
+        : typeof raw === 'object'
+          ? JSON.stringify(raw)
+          : String(raw);
+    setContextMenu({
+      x: native?.clientX ?? 0,
+      y: native?.clientY ?? 0,
+      row,
+      colId,
+      value,
+    });
+  }, []);
 
-  const hasActiveFilter =
-    keyword.trim() !== '' ||
-    categoryIds.length > 0 ||
-    confirmFilter !== 'all' ||
-    attrConds.length > 0;
+  // 点击别处 / 滚动 / Esc 关闭右键菜单
+  useEffect(() => {
+    if (!contextMenu) return undefined;
+    const close = () => setContextMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
 
-  const resetFilters = () => {
-    setKeyword('');
-    setCategoryIds([]);
-    setConfirmFilter('all');
-    setAttrConds([]);
-    setFilterExpanded(false);
+  const handleContextMenuCopy = async (text: string, successText: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (ok) message.success(successText);
+    else message.error('复制失败，请手动选择文本复制');
+    setContextMenu(null);
   };
-
-  // ---- 本地筛选（在已加载 items 上做，不重新请求）----
-  const filteredItems = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    return items.filter((item) => {
-      if (categoryIds.length > 0 && !categoryIds.includes(item.part.category_id)) return false;
-      if (confirmFilter !== 'all') {
-        const status = (item.confirm_status ?? '').trim();
-        if (confirmFilter === '__empty__') {
-          if (status !== '') return false;
-        } else if (status !== confirmFilter) {
-          return false;
-        }
-      }
-      if (attrConds.length > 0 && !matchesAttrConditions(item.part.attributes ?? [], attrConds)) {
-        return false;
-      }
-      if (kw) {
-        const haystack = [
-          item.designators,
-          item.part.value,
-          item.part.package,
-          item.part.mpn,
-          item.part.manufacturer,
-          item.part.supplier,
-          item.part.supplier_part,
-          item.part.description,
-          item.note,
-          item.confirm_status,
-          item.assembly,
-        ]
-          .join('\n')
-          .toLowerCase();
-        if (!haystack.includes(kw)) return false;
-      }
-      return true;
-    });
-  }, [items, keyword, categoryIds, confirmFilter, attrConds]);
-
-  // ---- 按分类分组（facets.categories 的 sort_order 顺序，未知分类排后；保持后端行顺序）----
-  const groups = useMemo<BomGroup[]>(() => {
-    const orderById = new Map<number, number>();
-    const nameById = new Map<number, string>();
-    sortedCategories.forEach((category, index) => {
-      orderById.set(category.id, index);
-      nameById.set(category.id, category.name);
-    });
-    const map = new Map<number, BomGroup>();
-    filteredItems.forEach((item, index) => {
-      const categoryId = item.part.category_id;
-      let group = map.get(categoryId);
-      if (!group) {
-        group = {
-          key: categoryId,
-          name: nameById.get(categoryId) ?? (item.part.category_name || '未分类'),
-          order: orderById.get(categoryId) ?? Number.MAX_SAFE_INTEGER,
-          first: index,
-          items: [],
-          qty: 0,
-        };
-        map.set(categoryId, group);
-      }
-      group.items.push(item);
-      group.qty += item.qty;
-    });
-    return [...map.values()].sort((a, b) => a.order - b.order || a.first - b.first);
-  }, [filteredItems, sortedCategories]);
 
   // ---- 变更后刷新 ----
   const invalidateProject = () => {
@@ -361,21 +348,6 @@ export default function ProjectDetailPage() {
   };
 
   // ---- mutations ----
-  const qtyMutation = useMutation<BomItem, unknown, { item: BomItem; qty: number }>({
-    mutationFn: ({ item, qty }) =>
-      apiPatch<BomItem>(`projects/${projectId}/items/${item.id}`, { qty }),
-    onSuccess: () => {
-      invalidateProject();
-    },
-    onError: (error) => {
-      message.error(errorMessage(error));
-      if (errorCode(error) === 'PROJECT_CONSUMED') {
-        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-        queryClient.invalidateQueries({ queryKey: ['projects'] });
-      }
-    },
-  });
-
   const deleteItemMutation = useMutation<void, unknown, BomItem>({
     mutationFn: (item) => apiDelete(`projects/${projectId}/items/${item.id}`),
     onSuccess: () => {
@@ -406,10 +378,6 @@ export default function ProjectDetailPage() {
       message.error(errorMessage(error));
     },
   });
-
-  // ---- 行内改数量：失败时 promise 拒绝，QtyEditor 回退显示 ----
-  const handleQtySave = (item: BomItem, qty: number): Promise<void> =>
-    qtyMutation.mutateAsync({ item, qty }).then(() => undefined);
 
   // ---- 交互 ----
   const openDrawer = (part: Part) => {
@@ -468,9 +436,336 @@ export default function ProjectDetailPage() {
     link.remove();
   };
 
-  const toggleGroup = (key: number) => {
-    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  // ---- BOM 明细列（AG Grid：单一表格，不区分物料类型；列头筛选 + 顶部筛选）----
+  const columnDefs = useMemo<ColDef<BomItem>[]>(
+    () => [
+      {
+        headerName: '位号',
+        field: 'designators',
+        colId: 'designators',
+        width: 140,
+        minWidth: 90,
+        filter: 'agTextColumnFilter',
+        cellRenderer: (params: ICellRendererParams<BomItem>) =>
+          params.value ? (
+            <span className="bom-designators">{params.value}</span>
+          ) : (
+            <span className="muted">—</span>
+          ),
+      },
+      {
+        headerName: '数量',
+        field: 'qty',
+        colId: 'qty',
+        width: 82,
+        minWidth: 70,
+        filter: 'agNumberColumnFilter',
+        valueGetter: (params) => (params.data?.designators ? params.data.qty : params.data?.qty ?? 0),
+        cellRenderer: (params: ICellRendererParams<BomItem>) => (
+          <span className="bom-qty-cell" title="数量由位号数自动决定">
+            {formatCount(params.value ?? 0)}
+          </span>
+        ),
+      },
+      {
+        headerName: '数值 / 型号',
+        colId: 'part',
+        width: 230,
+        minWidth: 160,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => {
+          const part = params.data?.part;
+          if (!part) return '';
+          return [part.value, part.mpn, part.description, part.supplier_part]
+            .filter((s) => s && s.trim() !== '')
+            .join(' ');
+        },
+        cellRenderer: (params: ICellRendererParams<BomItem>) => {
+          const record = params.data;
+          if (!record) return null;
+          const part = record.part;
+          const others = (part.usage ?? []).filter((usage) => usage.project_id !== projectId);
+          return (
+            <div className="bom-part-cell">
+              <div
+                className="part-cell-value clickable"
+                onClick={() => openDrawer(part)}
+                title="查看物料详情"
+              >
+                {part.value || '（无型号）'}
+              </div>
+              {!part.in_library && (
+                <Tooltip title="该物料尚未加入物料库（仅存在于本工程 BOM）；可在上方「BOM 导入物料库」批量入库">
+                  <Tag color="orange" className="bom-pending-tag">
+                    未入库
+                  </Tag>
+                </Tooltip>
+              )}
+              {part.mpn && (
+                <div className="part-cell-desc" title={part.mpn}>
+                  {part.mpn}
+                </div>
+              )}
+              {part.description && (
+                <Tooltip title={part.description}>
+                  <div className="part-cell-desc">{part.description}</div>
+                </Tooltip>
+              )}
+              {others.length > 0 && (
+                <Tooltip
+                  title={
+                    <div>
+                      {others.map((usage) => (
+                        <div key={usage.project_id}>
+                          {usage.project_name}（数量 {usage.qty}
+                          {usage.designators ? `，位号 ${usage.designators}` : ''}）
+                        </div>
+                      ))}
+                    </div>
+                  }
+                >
+                  <span className="bom-other-usage">还用于 {others.length} 个工程</span>
+                </Tooltip>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        headerName: '分类',
+        colId: 'category',
+        width: 110,
+        minWidth: 90,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => params.data?.part.category_name || '未分类',
+        cellRenderer: (params: ICellRendererParams<BomItem>) => (
+          <Tag color="blue">{params.value}</Tag>
+        ),
+      },
+      {
+        headerName: '封装',
+        colId: 'package',
+        width: 110,
+        minWidth: 80,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => params.data?.part.package || '',
+        cellRenderer: (params: ICellRendererParams<BomItem>) =>
+          params.value ? (
+            <span className="nowrap">{params.value}</span>
+          ) : (
+            <span className="muted">—</span>
+          ),
+      },
+      {
+        headerName: '品牌 / 厂家',
+        colId: 'manufacturer',
+        width: 120,
+        minWidth: 90,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => params.data?.part.manufacturer || '',
+        cellRenderer: (params: ICellRendererParams<BomItem>) =>
+          params.value ? <span>{params.value}</span> : <span className="muted">—</span>,
+      },
+      {
+        headerName: '立创料号',
+        colId: 'supplier_part',
+        width: 130,
+        minWidth: 100,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => params.data?.part.supplier_part || '',
+        cellRenderer: (params: ICellRendererParams<BomItem>) => {
+          const value = params.data?.part.supplier_part;
+          return value ? (
+            <Typography.Text
+              code
+              copyable={{ text: value, tooltips: ['复制料号', '已复制'] }}
+              className="part-number"
+            >
+              {value}
+            </Typography.Text>
+          ) : (
+            <span className="muted">—</span>
+          );
+        },
+      },
+      {
+        headerName: '库存',
+        colId: 'stock',
+        width: 120,
+        minWidth: 95,
+        filter: 'agNumberColumnFilter',
+        valueGetter: (params) => params.data?.part.stock_qty ?? 0,
+        cellRenderer: (params: ICellRendererParams<BomItem>) => {
+          const record = params.data;
+          if (!record) return null;
+          const stock = record.part.stock_qty;
+          return (
+            <div className="bom-available-cell">
+              <span className={stock <= 0 ? 'bom-available-neg' : 'bom-available-pos'}>
+                {formatCount(stock)}
+              </span>
+              {record.is_shortage && (
+                <span className="bom-shortage-chip" title={`缺少 ${record.shortage_qty}`}>
+                  缺 {formatCount(record.shortage_qty)}
+                </span>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        headerName: '特殊属性',
+        colId: 'attributes',
+        width: 220,
+        minWidth: 150,
+        filter: false,
+        valueGetter: (params) =>
+          (params.data?.part.attributes ?? [])
+            .map((attr) => `${attr.label}:${displayAttrValue(attr)}`)
+            .join('; '),
+        cellRenderer: (params: ICellRendererParams<BomItem>) => {
+          const record = params.data;
+          if (!record) return null;
+          const { visible, hidden } = splitAttributeChips(record.part.attributes ?? [], 4);
+          if (visible.length === 0) return <span className="muted">—</span>;
+          return (
+            <div className="bom-attr-cell">
+              {visible.map((attr) => (
+                <Tooltip key={attr.key} title={`${attr.label}：${displayAttrValue(attr)}`}>
+                  <span className="attr-chip">
+                    <b>{attr.label}</b>
+                    <span>{displayAttrValue(attr)}</span>
+                  </span>
+                </Tooltip>
+              ))}
+              {hidden.length > 0 && (
+                <Tooltip
+                  title={
+                    <div>
+                      {hidden.map((attr) => (
+                        <div key={attr.key}>
+                          {attr.label}：{displayAttrValue(attr)}
+                        </div>
+                      ))}
+                    </div>
+                  }
+                >
+                  <span className="attr-chip attr-chip-more">+{hidden.length}</span>
+                </Tooltip>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        headerName: '装配',
+        field: 'assembly',
+        colId: 'assembly',
+        width: 90,
+        minWidth: 70,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => (params.data?.assembly ?? '').trim(),
+        cellRenderer: (params: ICellRendererParams<BomItem>) =>
+          params.value ? <span>{params.value}</span> : <span className="muted">—</span>,
+      },
+      {
+        headerName: '确认状态',
+        field: 'confirm_status',
+        colId: 'confirm_status',
+        width: 110,
+        minWidth: 90,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => (params.data?.confirm_status ?? '').trim(),
+        cellRenderer: (params: ICellRendererParams<BomItem>) =>
+          params.value ? <Tag>{params.value}</Tag> : <span className="muted">—</span>,
+      },
+      {
+        headerName: '备注',
+        field: 'note',
+        colId: 'note',
+        width: 120,
+        minWidth: 80,
+        filter: 'agTextColumnFilter',
+        valueGetter: (params) => (params.data?.note ?? '').trim(),
+        cellRenderer: (params: ICellRendererParams<BomItem>) =>
+          params.value ? (
+            <Tooltip title={params.value}>
+              <span className="bom-note">{params.value}</span>
+            </Tooltip>
+          ) : (
+            <span className="muted">—</span>
+          ),
+      },
+      {
+        headerName: '操作',
+        colId: 'actions',
+        width: isLocked ? 96 : 150,
+        minWidth: 90,
+        pinned: 'right',
+        filter: false,
+        resizable: false,
+        sortable: false,
+        cellRenderer: (params: ICellRendererParams<BomItem>) => {
+          const record = params.data;
+          if (!record) return null;
+          return (
+            <Space size={0} className="bom-row-actions">
+              {!isLocked && (
+                <Button type="link" size="small" onClick={() => openEditItem(record)}>
+                  编辑
+                </Button>
+              )}
+              <Button type="link" size="small" onClick={() => openDrawer(record.part)}>
+                详情
+              </Button>
+              {!isLocked && (
+                <Popconfirm
+                  title="删除该 BOM 行？"
+                  description="仅从本工程移除，不影响物料库。"
+                  okText="删除"
+                  cancelText="取消"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={async () => {
+                    try {
+                      await deleteItemMutation.mutateAsync(record);
+                    } catch {
+                      // 错误已在 onError 中提示
+                    }
+                  }}
+                >
+                  <Button type="link" size="small" danger>
+                    删除
+                  </Button>
+                </Popconfirm>
+              )}
+            </Space>
+          );
+        },
+      },
+    ],
+    // 回调闭包使用最新状态：isLocked / projectId / mutation 等
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isLocked, projectId, deleteItemMutation.isPending],
+  );
+
+  const defaultColDef = useMemo<ColDef<BomItem>>(
+    () => ({
+      sortable: true,
+      resizable: true,
+      filter: true,
+    }),
+    [],
+  );
+
+  const getRowId = useCallback((params: GetRowIdParams<BomItem>) => String(params.data.id), []);
+
+  const rowClassRules = useMemo<RowClassRules<BomItem>>(
+    () => ({
+      'bom-row-shortage': (params) => !!params.data?.is_shortage,
+    }),
+    [],
+  );
+
 
   // ---- 提前返回（所有 hooks 已在此之上）----
   if (!validId) {
@@ -642,253 +937,11 @@ export default function ProjectDetailPage() {
     });
   };
 
-  const handleActivate = () => {
-    modal.confirm({
-      title: '转为正式工程？',
-      content: (
-        <div>
-          <p>转为正式后，该工程的 BOM 用量会占用库存（可用量 = 现有库存 − 已占用）。</p>
-          <p className="muted">草稿工程不占用库存；转为正式后可继续执行「装配扣减库存」。</p>
-        </div>
-      ),
-      okText: '转为正式',
-      cancelText: '取消',
-      onOk: async () => {
-        setActivating(true);
-        try {
-          await apiPatch<ProjectSummary>(`projects/${projectId}`, { status: 'active' });
-          message.success('已转为正式工程');
-          invalidateProject();
-        } catch (error) {
-          message.error(errorMessage(error));
-        } finally {
-          setActivating(false);
-        }
-      },
-    });
-  };
-
   const statusBadge = projectStatusBadge(project);
   const deleteProjectDescription = isConsumed
     ? '该工程已扣减库存，删除不会自动返还库存，建议先撤销扣减。删除后将移除该工程的 BOM 行；物料库中的物料会保留。此操作不可恢复。'
     : '将移除该工程的 BOM 行；物料库中的物料会保留。此操作不可恢复。';
 
-  // ---- BOM 表格列 ----
-  const columns: TableColumnsType<BomItem> = [
-    {
-      title: '位号',
-      key: 'designators',
-      dataIndex: 'designators',
-      width: 126,
-      render: (value: string) =>
-        value ? <span className="bom-designators">{value}</span> : <span className="muted">—</span>,
-    },
-    {
-      title: '数量',
-      key: 'qty',
-      dataIndex: 'qty',
-      width: 114,
-      render: (_value: number, record: BomItem) => (
-        <QtyEditor
-          value={record.qty}
-          designatorCount={countDesignators(record.designators)}
-          disabled={isLocked}
-          onSave={(qty) => handleQtySave(record, qty)}
-        />
-      ),
-    },
-    {
-      title: '数值 / 型号',
-      key: 'part',
-      width: 200,
-      render: (_value: unknown, record: BomItem) => {
-        const part = record.part;
-        const others = (part.usage ?? []).filter((usage) => usage.project_id !== projectId);
-        return (
-          <div className="bom-part-cell">
-            <div
-              className="part-cell-value clickable"
-              onClick={() => openDrawer(part)}
-              title="查看物料详情"
-            >
-              {part.value || '（无型号）'}
-            </div>
-            {part.mpn && (
-              <div className="part-cell-desc" title={part.mpn}>
-                {part.mpn}
-              </div>
-            )}
-            {part.description && (
-              <Tooltip title={part.description}>
-                <div className="part-cell-desc">{part.description}</div>
-              </Tooltip>
-            )}
-            {others.length > 0 && (
-              <Tooltip
-                title={
-                  <div>
-                    {others.map((usage) => (
-                      <div key={usage.project_id}>
-                        {usage.project_name}（数量 {usage.qty}
-                        {usage.designators ? `，位号 ${usage.designators}` : ''}）
-                      </div>
-                    ))}
-                  </div>
-                }
-              >
-                <span className="bom-other-usage">还用于 {others.length} 个工程</span>
-              </Tooltip>
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      title: '封装',
-      key: 'package',
-      width: 80,
-      render: (_value: unknown, record: BomItem) =>
-        record.part.package ? (
-          <span className="nowrap">{record.part.package}</span>
-        ) : (
-          <span className="muted">—</span>
-        ),
-    },
-    {
-      title: '品牌 / 厂家',
-      key: 'manufacturer',
-      width: 104,
-      render: (_value: unknown, record: BomItem) =>
-        record.part.manufacturer ? (
-          <span>{record.part.manufacturer}</span>
-        ) : (
-          <span className="muted">—</span>
-        ),
-    },
-    {
-      title: '立创料号',
-      key: 'supplier_part',
-      width: 122,
-      render: (_value: unknown, record: BomItem) =>
-        record.part.supplier_part ? (
-          <Typography.Text
-            code
-            copyable={{ text: record.part.supplier_part, tooltips: ['复制料号', '已复制'] }}
-            className="part-number"
-          >
-            {record.part.supplier_part}
-          </Typography.Text>
-        ) : (
-          <span className="muted">—</span>
-        ),
-    },
-    {
-      title: '特殊属性',
-      key: 'attributes',
-      width: 212,
-      render: (_value: unknown, record: BomItem) => {
-        const { visible, hidden } = splitAttributeChips(record.part.attributes ?? [], 4);
-        if (visible.length === 0) return <span className="muted">—</span>;
-        return (
-          <div className="bom-attr-cell">
-            {visible.map((attr) => (
-              <Tooltip key={attr.key} title={`${attr.label}：${displayAttrValue(attr)}`}>
-                <span className="attr-chip">
-                  <b>{attr.label}</b>
-                  <span>{displayAttrValue(attr)}</span>
-                </span>
-              </Tooltip>
-            ))}
-            {hidden.length > 0 && (
-              <Tooltip
-                title={
-                  <div>
-                    {hidden.map((attr) => (
-                      <div key={attr.key}>
-                        {attr.label}：{displayAttrValue(attr)}
-                      </div>
-                    ))}
-                  </div>
-                }
-              >
-                <span className="attr-chip attr-chip-more">+{hidden.length}</span>
-              </Tooltip>
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      title: '装配',
-      key: 'assembly',
-      dataIndex: 'assembly',
-      width: 72,
-      render: (value: string) =>
-        value ? <span>{value}</span> : <span className="muted">—</span>,
-    },
-    {
-      title: '确认状态',
-      key: 'confirm_status',
-      dataIndex: 'confirm_status',
-      width: 88,
-      render: (value: string) =>
-        value ? <Tag>{value}</Tag> : <span className="muted">—</span>,
-    },
-    {
-      title: '备注',
-      key: 'note',
-      dataIndex: 'note',
-      width: 104,
-      render: (value: string) =>
-        value ? (
-          <Tooltip title={value}>
-            <span className="bom-note">{value}</span>
-          </Tooltip>
-        ) : (
-          <span className="muted">—</span>
-        ),
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      width: isLocked ? 72 : 128,
-      fixed: 'right',
-      render: (_value: unknown, record: BomItem) => (
-        <Space size={0} className="bom-row-actions">
-          {!isLocked && (
-            <Button type="link" size="small" onClick={() => openEditItem(record)}>
-              编辑
-            </Button>
-          )}
-          <Button type="link" size="small" onClick={() => openDrawer(record.part)}>
-            详情
-          </Button>
-          {!isLocked && (
-            <Popconfirm
-              title="删除该 BOM 行？"
-              description="仅从本工程移除，不影响物料库。"
-              okText="删除"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-              onConfirm={async () => {
-                try {
-                  await deleteItemMutation.mutateAsync(record);
-                } catch {
-                  // 错误已在 onError 中提示
-                }
-              }}
-            >
-              <Button type="link" size="small" danger>
-                删除
-              </Button>
-            </Popconfirm>
-          )}
-        </Space>
-      ),
-    },
-  ];
-
-  const attrCount = attrConds.length;
 
   return (
     <div>
@@ -933,17 +986,7 @@ export default function ProjectDetailPage() {
           )}
         </div>
         <Space wrap>
-          {isDraft && (
-            <Button
-              type="primary"
-              icon={<CheckCircleOutlined />}
-              loading={activating}
-              onClick={handleActivate}
-            >
-              转为正式
-            </Button>
-          )}
-          {!isDraft && !isConsumed && (
+          {!isConsumed && (
             <Button
               type="primary"
               icon={<MinusCircleOutlined />}
@@ -971,6 +1014,25 @@ export default function ProjectDetailPage() {
               导入更新
             </Button>
           )}
+          {project.has_board_model ? (
+            <Button icon={<CompassOutlined />} onClick={() => setViewer3dOpen(true)}>
+              3D 预览
+            </Button>
+          ) : (
+            <Tooltip title="该工程没有可用的 PCB 数据（需导入含 PCB 的 KiCad / Eagle / Altium / 嘉立创工程）">
+              <span>
+                <Button icon={<CompassOutlined />} disabled>
+                  3D 预览
+                </Button>
+              </span>
+            </Tooltip>
+          )}
+          <Button disabled={!project.pending_part_count}
+              icon={<InboxOutlined />}
+              onClick={() => setAddToLibraryOpen(true)}
+            >
+              BOM 导入物料库 ({formatCount(project.pending_part_count)})
+          </Button>
           <Button icon={<DownloadOutlined />} onClick={handleExport}>
             导出 CSV
           </Button>
@@ -1034,12 +1096,7 @@ export default function ProjectDetailPage() {
           className="project-alert"
           type="warning"
           showIcon
-          message={`缺料 ${formatCount(project.shortage_count)} 行：库存可用量不足；可到物料库查看，装配扣减时会校验库存。`}
-          description={
-            isDraft
-              ? '当前为草稿工程：草稿不占用库存，转为正式后才会参与占用与缺料判定。'
-              : undefined
-          }
+          message={`缺料 ${formatCount(project.shortage_count)} 行：库存不足；可到物料库查看，装配扣减时会校验库存。`}
         />
       )}
 
@@ -1077,132 +1134,35 @@ export default function ProjectDetailPage() {
             缺料 <b>{formatCount(project.shortage_count)}</b> 行
           </span>
         )}
-        {hasActiveFilter && (
-          <span className="bom-stat is-filtered">
-            筛选后 <b>{formatCount(filteredItems.length)}</b> 行
-          </span>
-        )}
       </div>
 
-      <div className="panel bom-filter-panel">
-        <div className="filter-bar">
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="筛选：位号 / 型号 / 封装 / MPN / 料号 / 备注…"
-            value={keyword}
-            style={{ width: 290 }}
-            onChange={(event) => setKeyword(event.target.value)}
-          />
-          <Select
-            mode="multiple"
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            maxTagCount="responsive"
-            placeholder="分类"
-            value={categoryIds}
-            options={sortedCategories.map((category) => ({
-              value: category.id,
-              label: category.name,
-            }))}
-            style={{ minWidth: 150, flex: '0 1 210px' }}
-            onChange={(values: number[]) => setCategoryIds(values)}
-          />
-          <Select
-            value={confirmFilter}
-            options={statusOptions}
-            style={{ width: 168 }}
-            onChange={(value: string) => setConfirmFilter(value)}
-          />
-          <Button
-            type={filterExpanded || attrCount > 0 ? 'primary' : 'default'}
-            icon={<FilterOutlined />}
-            onClick={() => setFilterExpanded((prev) => !prev)}
-          >
-            属性筛选{attrCount > 0 ? `（${attrCount}）` : ''}
-          </Button>
-          <Button onClick={resetFilters} disabled={!hasActiveFilter}>
-            重置筛选
-          </Button>
-          <span className="muted bom-filter-count">
-            显示 {formatCount(filteredItems.length)} / {formatCount(items.length)} 行
-          </span>
-        </div>
-        {(filterExpanded || attrCount > 0) && (
-          <div className="bom-filter-attr">
-            <AttributeFilter
-              facets={facetsQuery.data?.attributes ?? []}
-              value={attrConds}
-              onChange={(next) => setAttrConds(next)}
-              compact
-            />
-          </div>
-        )}
-      </div>
-
-      {groups.length === 0 ? (
+      {items.length === 0 ? (
         <div className="panel bom-empty">
-          {items.length === 0 ? (
-            <Empty description="该工程还没有 BOM 行">
-              {!isLocked && (
-                <Space wrap>
-                  <Button type="primary" icon={<PlusOutlined />} onClick={openCreateItem}>
-                    手动新增行
-                  </Button>
-                  <Button icon={<CloudUploadOutlined />} onClick={() => openImport(project.id)}>
-                    导入 BOM
-                  </Button>
-                </Space>
-              )}
-            </Empty>
-          ) : (
-            <Empty description="没有符合当前筛选条件的 BOM 行">
-              <Button onClick={resetFilters}>重置筛选</Button>
-            </Empty>
-          )}
+          <Empty description="该工程还没有 BOM 行" />
         </div>
       ) : (
-        groups.map((group) => {
-          const collapsed = !!collapsedGroups[group.key];
-          return (
-            <div className="bom-group" key={group.key}>
-              <div
-                className="bom-group-head"
-                role="button"
-                tabIndex={0}
-                title={collapsed ? '点击展开分类' : '点击折叠分类'}
-                onClick={() => toggleGroup(group.key)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    toggleGroup(group.key);
-                  }
-                }}
-              >
-                {collapsed ? <RightOutlined /> : <DownOutlined />}
-                <span>{group.name}</span>
-                <span className="count">
-                  {formatCount(group.items.length)} 行 · 数量小计 {formatCount(group.qty)}
-                </span>
-              </div>
-              {!collapsed && (
-                <div className="bom-group-table">
-                  <Table<BomItem>
-                    className="bom-table"
-                    rowKey="id"
-                    size="small"
-                    bordered
-                    pagination={false}
-                    columns={columns}
-                    dataSource={group.items}
-                    scroll={{ x: 1354 }}
-                  />
-                </div>
-              )}
-            </div>
-          );
-        })
+        <div className="bom-grid-panel">
+          <div className="bom-grid-wrap ag-theme-quartz">
+            <AgGridReact<BomItem>
+              ref={gridRef}
+              rowData={items}
+              columnDefs={columnDefs}
+              defaultColDef={defaultColDef}
+              getRowId={getRowId}
+              rowClassRules={rowClassRules}
+              animateRows={false}
+              ensureDomOrder
+              suppressCellFocus
+              enableCellTextSelection
+              suppressContextMenu
+              preventDefaultOnContextMenu
+              onCellContextMenu={handleCellContextMenu}
+              theme="legacy"
+              headerHeight={38}
+              rowHeight={42}
+            />
+          </div>
+        </div>
       )}
 
       {facetsQuery.isError && (
@@ -1246,7 +1206,7 @@ export default function ProjectDetailPage() {
               description={
                 shortageDialog.shortages.length > 0
                   ? `以下 ${shortageDialog.shortages.length} 种物料的现有库存不足以覆盖本工程 BOM 用量：`
-                  : '后端未返回缺料明细，请到物料库核对可用量。'
+                  : '后端未返回缺料明细，请到物料库核对库存。'
               }
             />
             {shortageDialog.shortages.length > 0 && (
@@ -1297,6 +1257,68 @@ export default function ProjectDetailPage() {
         onCancel={() => setProjectFormOpen(false)}
         onSaved={handleProjectSaved}
       />
+      <Modal
+        open={viewer3dOpen}
+        title={`PCB 3D 预览 · ${project.name}`}
+        width="min(1100px, 92vw)"
+        style={{ maxWidth: '92vw' }}
+        footer={null}
+        destroyOnHidden
+        onCancel={() => setViewer3dOpen(false)}
+      >
+        {viewer3dOpen && (
+          <Suspense fallback={<Spin />}>
+            <Board3DViewer projectId={projectId} />
+          </Suspense>
+        )}
+      </Modal>
+      <AddToLibraryModal
+        open={addToLibraryOpen}
+        projectId={projectId}
+        items={items}
+        onClose={() => setAddToLibraryOpen(false)}
+        onDone={() => setAddToLibraryOpen(false)}
+      />
+
+      {contextMenu && (
+        <div
+          className="bom-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          role="menu"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() =>
+              void handleContextMenuCopy(contextMenu.value, '已复制单元格内容')
+            }
+          >
+            复制单元格
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() =>
+              void handleContextMenuCopy(
+                bomRowToTsv(contextMenu.row),
+                '已复制整行（制表符分隔，可直接粘贴到 Excel）',
+              )
+            }
+          >
+            复制整行
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() =>
+              void handleContextMenuCopy(contextMenu.row.designators || '', '已复制位号')
+            }
+          >
+            复制位号
+          </button>
+        </div>
+      )}
     </div>
   );
 }

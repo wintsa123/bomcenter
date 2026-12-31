@@ -44,6 +44,58 @@ export function sourceTypeLabel(type: string | null | undefined): string {
       return '嘉立创 .esch';
     case 'jlc_eprj3':
       return '嘉立创 .eprj3';
+    case 'kicad_pcb':
+      return 'KiCad PCB (.kicad_pcb)';
+    case 'kicad_sch':
+      return 'KiCad 原理图 (.kicad_sch)';
+    case 'kicad_zip':
+      return 'KiCad 工程包';
+    case 'eagle_sch':
+      return 'Eagle 原理图 (.sch)';
+    case 'eagle_brd':
+      return 'Eagle PCB (.brd)';
+    case 'eagle_zip':
+      return 'Eagle 工程包';
+    case 'altium_schdoc':
+      return 'Altium 原理图 (.SchDoc)';
+    case 'altium_pcbdoc':
+      return 'Altium PCB (.PcbDoc)';
+    case 'altium_zip':
+      return 'Altium 工程包';
+    case 'orcad_sch':
+      return 'OrCAD 原理图';
+    case 'allegro_brd':
+      return 'Allegro PCB (.brd)';
+    case 'pads_sch':
+      return 'PADS 原理图';
+    case 'pads_pcb':
+      return 'PADS PCB';
+    case 'pads_ascii':
+      return 'PADS ASCII';
+    case 'diptrace_sch':
+      return 'DipTrace 原理图';
+    case 'diptrace_pcb':
+      return 'DipTrace PCB';
+    case 'cadstar_sch':
+      return 'CADSTAR 原理图';
+    case 'cadstar_pcb':
+      return 'CADSTAR PCB';
+    case 'ltspice_sch':
+      return 'LTspice 原理图';
+    case 'easyeda_sch':
+      return 'EasyEDA 原理图';
+    case 'easyeda_pcb':
+      return 'EasyEDA PCB';
+    case 'pcad_pcb':
+      return 'P-CAD PCB';
+    case 'easypc_pcb':
+      return 'Easy-PC PCB';
+    case 'target3001_pcb':
+      return 'TARGET 3001! PCB';
+    case 'solidworks_pcb':
+      return 'SolidWorks PCB';
+    case 'fabmaster_pcb':
+      return 'FabMaster PCB';
     default:
       return type ? type : '未知来源';
   }
@@ -64,9 +116,26 @@ export function sourceTypeColor(type: string | null | undefined): string {
     case 'jlc_esch':
     case 'jlc_eprj3':
       return 'orange';
+    case 'kicad_pcb':
+    case 'kicad_sch':
+    case 'kicad_zip':
+      return 'cyan';
+    case 'eagle_sch':
+    case 'eagle_brd':
+    case 'eagle_zip':
+      return 'geekblue';
+    case 'altium_schdoc':
+    case 'altium_pcbdoc':
+    case 'altium_zip':
+      return 'volcano';
     default:
       return 'default';
   }
+}
+
+/** 识别格式（detected_format）的展示名：复用来源类型映射。 */
+export function detectedFormatLabel(type: string | null | undefined): string {
+  return sourceTypeLabel(type);
 }
 
 /** 物料在提示/确认文案中的简短名称。 */
@@ -192,47 +261,35 @@ export function projectNamesFromDetails(details: unknown): string[] {
 // ---------------------------------------------------------------------------
 
 /**
- * 库存状态（决定卡片配色、徽章文案与库存条颜色）：
- * - `ok`：可用量 > 0（绿色）；
- * - `low`：现有 > 0 且可用量 = 0（被工程占满，橙色）；
- * - `over`：现有 > 0 且可用量 < 0（超占用，红色）；
- * - `out`：现有库存 <= 0（缺货，红色）。
- * 与后端 `GET /api/parts?stock=in|low|out|over` 的语义保持一致。
+ * 库存状态（决定卡片配色与徽章文案）：只看现有库存。
+ * - `ok`：现有库存 > 0（有库存）；
+ * - `out`：现有库存 <= 0（缺货）。
+ * （`low` / `over` 保留类型兼容，实际不再产生。）
  */
 export type StockStatus = 'ok' | 'low' | 'over' | 'out';
 
-/** 根据现有库存与可用量判定库存状态。 */
-export function stockStatus(part: Pick<Part, 'stock_qty' | 'available_qty'>): StockStatus {
+/** 根据现有库存判定库存状态。 */
+export function stockStatus(part: Pick<Part, 'stock_qty'>): StockStatus {
   const stock = Number.isFinite(part.stock_qty) ? part.stock_qty : 0;
-  const available = Number.isFinite(part.available_qty) ? part.available_qty : 0;
-  if (available > 0) return 'ok';
-  if (stock <= 0) return 'out';
-  if (available < 0) return 'over';
-  return 'low';
+  return stock > 0 ? 'ok' : 'out';
 }
 
 /** 库存状态的中文说明（Tooltip / 抽屉副文案）。 */
 export function stockStatusLabel(status: StockStatus): string {
   switch (status) {
     case 'ok':
-      return '库存充足';
     case 'low':
-      return '已被工程占满';
     case 'over':
-      return '工程占用超过现有库存';
+      return '有库存';
     default:
       return '缺货';
   }
 }
 
-/** 卡片库存徽章文案：`可用 12` / `已占满` / `缺料 3` / `缺货`。 */
-export function stockBadgeText(part: Pick<Part, 'stock_qty' | 'available_qty'>): string {
-  const status = stockStatus(part);
-  const available = Math.abs(Number.isFinite(part.available_qty) ? part.available_qty : 0);
-  if (status === 'ok') return `可用 ${part.available_qty}`;
-  if (status === 'low') return '已占满';
-  if (status === 'over') return `缺料 ${available}`;
-  return '缺货';
+/** 卡片库存徽章文案：`库存 12` / `缺货`。 */
+export function stockBadgeText(part: Pick<Part, 'stock_qty'>): string {
+  const stock = Number.isFinite(part.stock_qty) ? part.stock_qty : 0;
+  return stock > 0 ? `库存 ${stock}` : '缺货';
 }
 
 /** 带符号的数量变化：`+3` / `−3` / `0`（用于库存流水）。 */
@@ -301,12 +358,11 @@ export function categoryTagColor(name: string | null | undefined): string {
 
 /**
  * 使用情况的一句话摘要（卡片 Tooltip / 抽屉使用情况共用）：
- * 用量、位号、草稿/已扣减标记。
+ * 用量、位号、已扣减标记。
  */
 export function usageDetailText(item: Usage): string {
   const parts = [`用量 ${item.qty}`];
   if (item.designators) parts.push(`位号 ${item.designators}`);
-  if (item.project_status === 'draft') parts.push('草稿工程（不占用库存）');
   if (item.consumed) parts.push('已扣减库存');
   return parts.join(' · ');
 }

@@ -21,6 +21,7 @@ const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/import/preview", post(preview))
+        .route("/import/library", post(library))
         .route("/import/commit", post(commit))
         .route("/import/preview-asset/{token}/{key}", get(preview_asset))
         .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT))
@@ -143,6 +144,14 @@ async fn preview(
             "仅支持 multipart/form-data（上传文件）或 application/json（切换预览）",
         ))
     }
+}
+
+async fn library(
+    State(state): State<AppState>,
+    payload: Result<Json<PreviewJsonRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<import::commit::LibraryResult>, AppError> {
+    let req = crate::repo::query::parse_json(payload)?;
+    Ok(Json(import::commit::import_library(&state, req).await?))
 }
 
 async fn commit(

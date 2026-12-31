@@ -67,6 +67,9 @@ pub struct StagedData {
     /// 工程图片资产元数据（CSV/Excel 为空）。
     #[serde(default)]
     pub assets: Vec<StagedAsset>,
+    /// 解析出的 PCB 3D 模型（JSON 值；没有 PCB 数据时为 None）。
+    #[serde(default)]
+    pub board_model: Option<serde_json::Value>,
 }
 
 impl StagedData {
@@ -86,6 +89,7 @@ impl StagedData {
             jlc_warnings: Vec::new(),
             jlc_stats: None,
             assets: Vec::new(),
+            board_model: None,
         }
     }
 
@@ -107,6 +111,7 @@ impl StagedData {
             jlc_warnings: warnings,
             jlc_stats: Some(stats),
             assets: Vec::new(),
+            board_model: None,
         }
     }
 }

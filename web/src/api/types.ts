@@ -21,8 +21,8 @@ export interface Usage {
   project_name: string;
   qty: number;
   designators: string;
-  /** active | draft */
-  project_status: 'active' | 'draft' | string;
+  /** active */
+  project_status: string;
   /** 该工程是否已装配扣减库存 */
   consumed: boolean;
 }
@@ -45,6 +45,8 @@ export interface Part {
   reserved_qty: number;
   /** 可用量 = 现有库存 - 已占用（可为负） */
   available_qty: number;
+  /** 是否已加入物料库（false = 工程导入生成、尚未入库） */
+  in_library: boolean;
   attributes: AttributeValue[];
   usage: Usage[];
   created_at: string;
@@ -157,8 +159,8 @@ export interface ProjectSummary {
   description: string;
   source_type: string;
   source_file: string;
-  /** active | draft */
-  status: 'active' | 'draft' | string;
+  /** active */
+  status: string;
   /** 是否已装配扣减库存 */
   stock_consumed: boolean;
   /** 最近一次装配扣减时间 */
@@ -171,6 +173,10 @@ export interface ProjectSummary {
   asset_count: number;
   /** 缺料行数 */
   shortage_count: number;
+  /** 本工程 BOM 中尚未加入物料库的物料数 */
+  pending_part_count: number;
+  /** 是否存在可查看的 PCB 3D 模型 */
+  has_board_model: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -200,6 +206,10 @@ export interface BomItem {
   confirm_status: string;
   created_at: string;
   updated_at: string;
+  /** 本行是否缺料 */
+  is_shortage: boolean;
+  /** 缺料数量（不缺料为 0） */
+  shortage_qty: number;
   part: Part;
 }
 
@@ -219,8 +229,6 @@ export interface Stats {
   total_stock: number;
   /** 可用量 <= 0 的物料数（含缺货与被占满） */
   low_stock_parts: number;
-  /** 草稿工程数 */
-  draft_projects: number;
 }
 
 export interface ValueCount {
@@ -334,6 +342,8 @@ export interface PreviewResponse {
   suggested_project_name: string;
   /** 工程图片资产（嘉立创工程包内原理图/PCB 预览图），CSV/Excel 为空数组 */
   assets: PreviewAsset[];
+  /** 是否解析出可查看的 PCB 3D 模型 */
+  has_board_model: boolean;
 }
 
 export interface PreviewAsset {
@@ -348,6 +358,49 @@ export interface PreviewAsset {
   byte_size: number;
 }
 
+/** 添加到物料库请求项：qty 为本次入库的现有库存数量（>= 1）。 */
+export interface AddToLibraryItem {
+  part_id: number;
+  qty: number;
+}
+
+export interface AddToLibraryRequest {
+  items: AddToLibraryItem[];
+}
+
+export interface AddToLibraryResponse {
+  added: number;
+  skipped: number;
+  parts: Part[];
+}
+
+/** 工程 PCB 3D 模型（GET /api/projects/{id}/board3d）。单位 mm，原点在板框左下角，x 向右、y 向上。 */
+export interface Board3dComponent {
+  designator: string;
+  x: number;
+  y: number;
+  /** 逆时针角度（度） */
+  rotation: number;
+  side: 'top' | 'bottom' | string;
+  width: number;
+  /** 板面内另一个方向的尺寸（Y 方向） */
+  height: number;
+  /** 元件高度（mm） */
+  height_mm: number;
+  package?: string;
+}
+
+export interface Board3dModel {
+  unit: string;
+  board: {
+    outline: [number, number][];
+    thickness: number;
+    width: number;
+    height: number;
+  };
+  components: Board3dComponent[];
+}
+
 export type ImportMode = 'create' | 'replace' | 'merge';
 
 export interface ImportCommitRequest {
@@ -359,8 +412,6 @@ export interface ImportCommitRequest {
   project: { name: string; description: string };
   mode: ImportMode;
   target_project_id?: number | null;
-  /** true = 导入为草稿工程（不占用库存） */
-  as_draft?: boolean | null;
 }
 
 export interface ImportCommitResponse {

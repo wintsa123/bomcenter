@@ -4,7 +4,7 @@
 
 - 后端：Rust（axum + SQLx + SQLite），单二进制，内嵌迁移脚本
 - 前端：React + TypeScript + Ant Design + Vite，构建产物由后端直接托管
-- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`，或直接拉取 Docker Hub 镜像 `wintsa/bomcenter:0.2.1`），数据落在单个命名卷里
+- 部署：Docker 一条命令启动（`docker compose -f docker/docker-compose.yml up -d --build`，或直接拉取 Docker Hub 镜像 `wintsa/bomcenter:0.3.0`），数据落在单个命名卷里
 
 ---
 
@@ -12,18 +12,18 @@
 
 | 模块 | 能力 |
 | --- | --- |
-| 物料库 | **卡片式网格**（无左侧栏/表格）：每张卡片显示分类、库存徽章（现有 / 已占用 / 可用）、规格、封装、品牌、MPN、立创料号、属性 chips 与所属**工程 tag**；按关键词、分类、厂商、封装、所属工程、库存状态、已用/未用、电气属性组合筛选与分页排序 |
+| 物料库 | **紧凑卡片网格**（类似立创商城）：卡片含**物料图片**（按立创料号优先、否则用型号搜索 JLCPCB 自动抓取，可上传/重置）、分类、库存徽章（现有 / 已占用 / 可用）、规格、封装/品牌、MPN/立创料号；显示全部已入库物料；按关键词、分类、厂商、封装、所属工程、库存状态、已用/未用、电气属性组合筛选与分页排序；点开抽屉看属性、工程 tag、库存流水、图片 |
 | 库存与装配扣减 | 每颗物料有「现有库存」，工程 BOM 可一键**装配扣减**（库存不足可强制扣成负数，或整单拒绝）、可**撤销**；库存调整与扣减全部写流水；物料卡片/工程列表实时显示 现有 / 已占用 / 可用 与缺料数 |
 | 分类与属性 | 13 个内置分类（可改名、可增删、可调顺序）；8 个内置属性（可改名、改单位、改数据类型、开关可筛选）；自定义属性 |
 | 特殊属性筛选 | 对数值型属性（耐压、容差、功率、阻抗……）做 `eq/ne/contains/gte/lte/in/exists` 等筛选（见 [docs/API.md](docs/API.md)） |
-| 工程 BOM | 多个工程，每个工程一份 BOM；支持**草稿工程**（不占用库存，可随时转正式）与正式工程；手工新建工程与手工加行（选已有物料或当场新建物料）、改位号/数量/备注/装配状态/确认状态、换料、删除行、合并同物料行；已扣减工程 BOM 自动锁定 |
-| 使用关系 | 每颗物料反查被哪些工程使用、用量合计与位号、工程状态（草稿/已扣减）；工程列表统计物料种类、总数量、分类数、缺料行数与图片资产数 |
-| 导入 | CSV / Excel 上传 → 选工作表与表头行 → 列映射 → 预览校验 → 提交；嘉立创工程文件（`.epro2` 等）自动解析并**提取原理图页 / PCB 预览图**；三种导入模式（新建工程 / 覆盖已有工程 / 合并到已有工程），可「导入为草稿」 |
-| 原理图 / PCB 预览 | 导入的嘉立创工程包内 `IMAGE/` 图片随工程保存；导入向导可看缩略图，工程详情页可看缩略图条并全屏查看 |
+| 工程 | 多个工程，每个工程一份 BOM；**AG Grid 统一明细表**（不区分物料类型）：列头筛选 + 浮动筛选、排序、调列宽、**缺料行整行红色**、顶部筛选（关键词/分类/确认状态/仅看缺料/属性）；手工新增行、改位号/备注/装配/确认状态**（数量由位号数自动决定，不再手填）**、换料、删除行、合并同物料行；**导入的工程默认物料不进物料库**，通过「BOM 导入物料库」按套数批量入库；已扣减工程 BOM 自动锁定 |
+| 使用关系 | 每颗物料反查被哪些工程使用、用量合计与位号、工程状态（待装配/已扣减）；工程列表统计物料种类、总数量、分类数、缺料行数与图片资产数 |
+| 导入 | CSV / Excel 上传 → 选工作表与表头行 → 列映射 → 预览校验 → 提交；**嘉立创工程、KiCad（.kicad_pcb/.kicad_sch/.zip）、Eagle（.sch/.brd/.zip）、Altium（.SchDoc/.PcbDoc/.zip）原生解析**；其余 OrCAD/PADS/DipTrace/CADSTAR/LTspice/EasyEDA 等可在服务器配置 `kicad-cli`（`BOM_KICAD_CLI`）自动转换，否则导出 BOM 表格导入；三种导入模式（新建 / 覆盖 / 合并） |
+| 原理图 / PCB 预览 | 导入的嘉立创工程包内 `IMAGE/` 图片随工程保存；导入向导可看缩略图，工程详情页可看缩略图条并全屏查看；**PCB 3D 预览**：由 KiCad / Eagle / 嘉立创 PCB 本地计算板框与元件位置尺寸，用 Three.js 渲染成可拖动旋转、滚轮缩放、右键平移的 3D 板子（非上传效果图） |
 | 设置 | 「设置」页：站点名称、**MCP 接入**（开关、令牌轮换、客户端配置 JSON / Prompt / curl 样例、工具清单）、库存规则说明、分类与属性管理 |
-| MCP（给 AI 用） | 内置 Streamable-HTTP MCP 服务端（`POST /mcp`），9 个工具：库存总览、搜索物料、物料详情、找替代料、列工程、看工程 BOM、校验新 BOM、保存草稿工程、使用指南；AI 可据此基于现有库存设计新板/列 BOM，避免重复采购。详见 [docs/MCP.md](docs/MCP.md) |
+| MCP（给 AI 用） | 内置 Streamable-HTTP MCP 服务端（`POST /mcp`），9 个工具：库存总览、搜索物料、物料详情、找替代料、列工程、看工程 BOM、校验新 BOM、保存工程、使用指南；AI 可据此基于现有库存设计新板/列 BOM，避免重复采购。详见 [docs/MCP.md](docs/MCP.md) |
 | 导出 | 任意工程导出 UTF-8 BOM 的 CSV（可在 Excel 中直接打开），按当前 BOM 行顺序 |
-| 集成 | 全部能力通过 `/api/*` JSON 接口提供，方便脚本或其它系统对接 |
+| 集成 | 全部能力通过 `/api/*` JSON 接口提供，方便脚本或其它系统对接；网页带 **favicon** |
 
 ---
 
@@ -35,8 +35,8 @@
 
 镜像已公开发布到 Docker Hub：[wintsa/bomcenter](https://hub.docker.com/r/wintsa/bomcenter)
 
-- `wintsa/bomcenter:0.2.1`：固定版本（与本文档、离线包一致）
-- `wintsa/bomcenter:latest`：最新版本（当前等同 `0.2.1`）
+- `wintsa/bomcenter:0.3.0`：固定版本（与本文档、离线包一致）
+- `wintsa/bomcenter:latest`：最新版本（当前等同 `0.3.0`）
 
 在仓库根目录执行：
 
@@ -48,9 +48,9 @@ Compose 会自动拉取镜像并启动，端口、数据卷与本地构建方式
 也可以只拉取镜像后手动运行：
 
 ```bash
-docker pull wintsa/bomcenter:0.2.1
+docker pull wintsa/bomcenter:0.3.0
 docker run -d --name bomcenter -p 18086:8080 -v bomcenter-data:/data \
-  --restart unless-stopped wintsa/bomcenter:0.2.1
+  --restart unless-stopped wintsa/bomcenter:0.3.0
 ```
 
 ### 方式二：本地构建
@@ -63,7 +63,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 - 第一次构建会拉取 `node:22-bookworm-slim`、`rust:bookworm`、`gcr.io/distroless/cc-debian12` 并下载 npm 依赖与 Rust crates，需要几分钟；之后改代码重建会复用缓存层。运行镜像是 distroless（约 24MB，无 shell），**只拷贝编译产物**：`/app/bomcenter`（strip + LTO 的 release 二进制）与 `/app/www`（vite 构建产物，无 sourcemap），源码、依赖缓存、构建工具链都留在构建阶段，不会进入镜像。
 - 构建完成后浏览器访问：`http://<NAS IP>:18086/`（本机访问 `http://127.0.0.1:18086/`）。
-- 容器名为 `bomcenter`，镜像为 `bomcenter:0.2.1`，数据卷为 `bomcenter_bomcenter-data`（挂载到容器内 `/data`）。
+- 容器名为 `bomcenter`，镜像为 `bomcenter:0.3.0`，数据卷为 `bomcenter_bomcenter-data`（挂载到容器内 `/data`）。
 
 常用命令：
 
@@ -140,7 +140,7 @@ docker compose -f docker/docker-compose.yml start bomcenter
 scripts/build-docker.sh
 ```
 
-脚本读取仓库根目录的 `VERSION`（当前 `0.2.1`），依次：
+脚本读取仓库根目录的 `VERSION`（当前 `0.3.0`），依次：
 
 1. `docker build -f docker/Dockerfile -t bomcenter:<VERSION> .`
 2. 把 `docker/docker-compose.deploy.yml` 复制成 `dist/docker-compose.yml`，并把 `image:` 固定为 `bomcenter:<VERSION>`
@@ -154,15 +154,15 @@ scripts/build-docker.sh
 
 | 文件 | 说明 |
 | --- | --- |
-| `bomcenter-0.2.1-image.tar.gz` | 离线镜像 |
+| `bomcenter-0.3.0-image.tar.gz` | 离线镜像 |
 | `docker-compose.yml` | 纯部署用 Compose（无 `build`，端口 18086、卷、环境变量与开发版一致） |
 | `README-Docker.md` | 离线部署速查 |
-| `bomcenter-0.2.1-image.tar.gz.sha256` | 校验和 |
+| `bomcenter-0.3.0-image.tar.gz.sha256` | 校验和 |
 
 把 `dist/` 拷到目标机后：
 
 ```bash
-docker load -i bomcenter-0.2.1-image.tar.gz
+docker load -i bomcenter-0.3.0-image.tar.gz
 docker compose -f docker-compose.yml up -d
 ```
 
@@ -171,7 +171,7 @@ docker compose -f docker-compose.yml up -d
 目标机要在线部署纯镜像（不从源码构建）也可以直接使用仓库里的 `docker/docker-compose.deploy.yml`：
 
 ```bash
-docker load -i bomcenter-0.2.1-image.tar.gz
+docker load -i bomcenter-0.3.0-image.tar.gz
 docker compose -f docker/docker-compose.deploy.yml up -d
 ```
 
@@ -185,8 +185,10 @@ docker compose -f docker/docker-compose.deploy.yml up -d
 | `BOM_LOG` | `info,bomcenter=info,tower_http=info` | `tracing_subscriber` 的 EnvFilter 过滤串（如 `debug`、`info,bomcenter=debug`）。**设置了 `RUST_LOG` 时以 `RUST_LOG` 为准** |
 | `BOM_MAX_UPLOAD_MB` | `32` | 单次上传文件大小上限（MB），非正数或非法值回退默认值 |
 | `BOM_STAGING_TTL_SECS` | `86400` | 导入暂存文件保留秒数（24 小时），非法值回退默认值 |
+| `BOM_IMAGE_FETCH` | `1`（默认，开启）/`0`（关闭外网抓取） | 0.3.0：是否允许从 LCSC/JLCPCB 抓取物料图片（离线/内网环境可关闭） |
+| `BOM_KICAD_CLI` | 可选的 `kicad-cli` 路径；`off`/`false` 禁用 | 0.3.0：外部 KiCad 11+ 命令行转换器（OrCAD/PADS/DipTrace/CADSTAR/LTspice 等格式）；未设置时依次查找 `/opt/kicad/bin`、`/usr/bin`、`/usr/local/bin` 与 PATH |
 | `BOM_BASE_PATH` | 空 | 部署在子路径时的网关前缀（如 `/app/bomcenter`），Docker 默认留空 |
-| `BOM_VERSION` | 编译时的 crate 版本（`0.2.1`） | `/api/health` 返回的 `version` 字段 |
+| `BOM_VERSION` | 编译时的 crate 版本（`0.3.0`） | `/api/health` 返回的 `version` 字段 |
 | `BOM_SOCKET` | 未设置 | 设置后改为只监听 Unix Socket（供网关转发）；Docker 不使用 |
 | `BOM_HEALTHCHECK_ADDR` | 未设置 | 仅 `--healthcheck` 使用：覆盖探测地址（`host:port`）；默认取 `BOM_BIND` 的端口并走 `127.0.0.1` |
 | `TZ` | `Asia/Shanghai`（Compose 中设置） | 仅影响日志时间等本地时间显示；distroless 镜像自带 `zoneinfo`（`/usr/share/zoneinfo`） |
@@ -195,7 +197,7 @@ Compose 文件里已写入 `BOM_BIND=0.0.0.0:8080`、`BOM_DATA_DIR=/data`、`BOM
 
 ### 健康检查
 
-- `GET /api/health` 返回 `{"status":"ok","version":"0.2.1","time":"<RFC3339>"}`。
+- `GET /api/health` 返回 `{"status":"ok","version":"0.3.0","time":"<RFC3339>"}`。
 - 镜像内置 `HEALTHCHECK`：每 30 秒执行 `/app/bomcenter --healthcheck`（向 `BOM_BIND` 的端口发 `GET /api/health`，2xx 退出 0），超时 5 秒，启动宽限 10 秒，连续 3 次失败标记 unhealthy。运行镜像里没有 `curl` / `sh`，探活由二进制自己完成。
 - `docker compose -f docker/docker-compose.yml ps` 的 STATUS 列会显示 `healthy`；注意健康检查访问的是容器内 8080，改映射端口不影响它。
 - 手工探活也可以在宿主机做：`curl -fsS http://127.0.0.1:18086/api/health`。
@@ -227,7 +229,7 @@ docker compose -f docker/docker-compose.yml down
 docker compose -f docker/docker-compose.yml down -v
 
 # 删除镜像
-docker image rm bomcenter:0.2.1
+docker image rm bomcenter:0.3.0
 ```
 
 ### Dockerfile 构建参数
@@ -256,7 +258,7 @@ docker image rm bomcenter:0.2.1
 - 体积：0.2.0（`debian:bookworm-slim` + apt 装 curl/ca-certificates/tzdata，且 `chown -R` 复制出一整层）**109 MB**；0.2.1 改为 distroless、`COPY --chown` 去掉 chown 层、`zip` 只启用 deflate（不再链接 `liblzma.so.5`）后 **33.5 MB**（其中 distroless 基础 23.7 MB、二进制 8.4 MB、前端 1.5 MB）。
 - 容器内**没有 shell / curl / 包管理器**：`docker exec -it bomcenter sh` 不可用，排错请看 `docker logs`，健康检查用二进制自带的 `--healthcheck`（见[健康检查](#健康检查)）。
 - 容器以 **UID/GID 10001** 运行（distroless 的 `/etc/passwd` 里没有该用户，直接用数字 UID）；已有数据卷里的文件属主就是 10001，所以从 0.2.0 升级不需要改卷权限。
-- 若需要自行验证镜像里没有源码：`docker export $(docker create bomcenter:0.2.1) | tar -t | grep -E '\.(rs|ts|tsx|map|toml|lock)$'`（应无输出）。
+- 若需要自行验证镜像里没有源码：`docker export $(docker create bomcenter:0.3.0) | tar -t | grep -E '\.(rs|ts|tsx|map|toml|lock)$'`（应无输出）。
 
 ---
 
@@ -264,12 +266,14 @@ docker image rm bomcenter:0.2.1
 
 ### 导入 BOM（CSV / Excel）
 
-页面右上角 **「导入 BOM / 嘉立创工程」** 打开三步向导：
+物料库右上角「导入 BOM / 工程」可以选择 BOM 清单或已有工程。清单按数量合并入库，不生成工程。已有工程可勾选物料、修改实物数量或按套数填充。两种方式均保留已入库物料的库存数量。
 
-1. **上传文件**：支持 `.csv`、`.tsv`、`.txt`、`.xlsx`、`.xls`、`.xlsm`、`.xlsb`、`.ods` 表格，以及嘉立创工程文件（见下节）。表格文本编码自动识别 UTF-8 / GBK（GB18030），分隔符自动探测（逗号、分号、制表符）。
+工程页右上角「导入工程」打开三步向导。
+
+1. **上传文件**：支持 `.csv`、`.tsv`、`.txt`、`.xlsx`、`.xls`、`.xlsm`、`.xlsb`、`.ods` 表格，以及嘉立创工程文件、KiCad / Eagle / Altium 工程文件（见下节）。表格文本编码自动识别 UTF-8 / GBK（GB18030），分隔符自动探测（逗号、分号、制表符）。
 2. **选择工作表与表头、列映射**（仅表格类文件）：多工作表时可切换；表头行自动探测（可在预览里改）；系统按表头别名给出建议映射，你可以手工把 14 个目标字段（位号、数量、型号、封装、MPN、厂商、供应商、供应商料号、装配状态、确认状态、备注、描述、数据手册链接、分类）对应到文件列，并勾选哪些列作为「属性列」。
 3. **确认导入**：填写工程名称（默认取文件名），选择导入模式：
-   - **新建工程（create）**：新建一个工程，把解析出的 BOM 行写入；
+   - **导入为新工程（create）**：新建一个工程，把解析出的 BOM 行写入；
    - **覆盖已有工程（replace）**：清空目标工程原有 BOM 行后写入新解析结果（工程本身保留）；
    - **合并到已有工程（merge）**：与目标工程现有行按物料合并（位号取并集、数量相加），保留其它行。
 4. 预览区会展示解析后的行（位号已规范化）、分组统计（行数 / 物料组数 / 位号数 / 总数量）以及警告（缺位号、位号数量与数量列不一致、未知属性等）；提交后返回创建/复用/更新物料数与新增/合并/删除行数。
@@ -284,19 +288,29 @@ docker image rm bomcenter:0.2.1
 - **不支持 `.eprj2` / `.eprj`（SQLite 格式）**：请先在嘉立创 EDA 中导出为 `.epro2` 再上传。
 - 无需列映射：器件（DEVICE）与原理图页上的位号（SCH_PAGE 的 COMPONENT）会自动合并成 BOM 行；器件自带 `Description`/`tags` 中的属性会自动抽取为物料属性；分类按标签和位号自动归类。解析结果同样可以预览，再选择新建/覆盖/合并工程。
 
+### 导入 KiCad / Eagle / Altium 等 EDA 工程（0.3.0）
+
+- **KiCad**：直接上传 `.kicad_pcb`、`.kicad_sch`，或打包的 `.zip`（含原理图 + PCB）。原理图给 BOM（Reference/Value/Footprint/MPN/LCSC Part 等属性），PCB 给板框（Edge.Cuts）与元件位置/封装尺寸用于 3D 预览；`.kicad_pcb` 单独上传时用 PCB 封装生成 BOM。
+- **Eagle**：上传 `.sch`（BOM）或 `.brd`（BOM + 3D）或 `.zip`；封装名、焊盘尺寸与 layer 20 板框自动识别。
+- **Altium**：上传 `.SchDoc`（BOM）或 `.PcbDoc`（BOM，无 3D 坐标）或工程 `.zip`；`.PcbDoc` 的 3D 需要配置 `kicad-cli` 转换器。
+- **其他大厂格式**：OrCAD/Allegro（`.dsn`）、PADS（`.sch`/`.pcb`/`.asc`）、DipTrace、CADSTAR、LTspice、EasyEDA 等，服务器设置环境变量 `BOM_KICAD_CLI` 指向 KiCad 11+ 的 `kicad-cli` 即可自动转换导入；未配置时请先在原软件导出 BOM（CSV/Excel）导入。
+- 导入预览会显示「可查看 3D」标记（有 PCB 数据时）；提交后工程详情页点「3D 预览」可拖动查看 PCB 三维示意（板框 + 元件块，按封装估算高度）。
+- 导入工程新建的物料**默认不加入物料库**（`in_library=false`），工程详情页顶部「BOM 导入物料库 (N)」按钮打开明细表，可逐项填写入库数量，或输入「套数」一键按 `BOM 用量 × 套数` 填充；确认后物料变为已入库并写入现有库存与流水。
+- 不支持的旧版 KiCad 5 `.sch`（返回 `UNSUPPORTED_KICAD_LEGACY`）请在 KiCad 6+ 另存为新格式。
+
 ### 设置
 
 顶部导航 **「设置」** 页包含 5 个标签：
 
 - **常规**：站点名称（显示在顶栏与浏览器标题）、当前版本、MCP 开关状态；
 - **MCP 接入**：MCP 开关、访问令牌（生成/轮换/复制）、端点地址、客户端 `mcpServers` JSON、Prompt 模板、curl / JSON-RPC 示例与工具清单，均可一键复制；
-- **库存规则**：现有库存 / 已占用 / 可用量的口径、草稿与扣减规则说明；
+- **库存规则**：现有库存 / 已占用 / 可用量的口径、占用与扣减规则说明；
 - **分类** / **属性**：原「分类与属性」页的功能。
 
 ### 库存与装配扣减
 
 - **现有库存**：物料卡片上的「库存」徽章与编辑弹窗里的「现有库存」字段（也可在物料详情抽屉里点「调整库存」写增减量并备注）；每次调整都会生成流水（`GET /api/parts/{id}/stock-movements` 可在抽屉里查看）。
-- **已占用**：所有**正式**（`active`）且**未扣减**工程的 BOM 用量合计；草稿工程不占用。
+- **已占用**为所有未扣减工程的 BOM 用量合计。升级后原有工程统一计入，现有库存不变。
 - **可用量** = 现有库存 − 已占用，可为负（超占/缺料）。卡片徽章用颜色区分：有可用量（绿）/ 被占满或为负（橙/红）/ 库存为 0（灰）。
 - **装配扣减**：工程详情页点「装配扣减」，按 BOM 用量从现有库存扣除并写流水；库存不足时默认整单拒绝并列出缺口（可勾选「允许扣成负数」强制扣减）；成功后工程变为「已扣减」，BOM 锁定不可改，也不再占用库存。
 - **撤销扣减**：工程详情页点「撤销扣减」，按最近一次扣减批次恢复库存并解锁 BOM。
@@ -311,8 +325,8 @@ docker image rm bomcenter:0.2.1
 
 ### 物料库与 BOM 编辑
 
-- **物料库**：顶部工具条（搜索、分类横向标签、品牌/封装/所属工程/库存状态/使用状态筛选、属性筛选、排序、每页条数）＋ 统计区（物料总数、库存充足、总库存、缺料物料、草稿工程）＋ **卡片网格**。卡片显示分类标签、库存徽章、规格、描述、封装/品牌/MPN/立创料号、属性 chips、所属工程 tag（点击可跳到工程，带草稿/已扣减状态）以及现有/已占用/可用三个数；右上角菜单可调整库存、编辑、删除。点开卡片（或详情按钮）可查看属性、编辑所有字段及属性值、库存流水与「使用于」的工程与位号列表。
-- **工程 BOM**：工程列表 → 进入工程详情。可改工程名/描述，新增 BOM 行（选已有物料，或直接填写新物料字段），修改位号、数量、备注、装配状态、确认状态，支持给行换料或直接新建物料，删除行。位号输入支持 `C1,C2`、`C1 C2`、`C1-C3`、`R1~R5` 等写法，保存时自动展开、去重、自然排序（`C1,C2,C10`）。
+- **物料库**：顶部工具条（搜索、分类横向标签、品牌/封装/所属工程/库存状态/使用状态筛选、属性筛选、排序、每页条数）＋ 统计区（库存充足、缺料物料、工程数；**「物料总数」卡片已移除**）＋ **紧凑卡片网格**。卡片显示图片（立创料号优先，否则用型号搜索抓图；可上传/重置）、分类标签、库存徽章、规格、封装/品牌、MPN/立创料号、可用量与操作按钮（查看/编辑/调库存/删除）。显示所有已入库物料；点开卡片（或详情按钮）在抽屉里查看属性、所属工程 tag、库存流水、上传/重置图片。
+- **工程**：工程列表 → 进入工程详情。可改工程名/描述，新增 BOM 行（选已有物料，或直接填写新物料字段），修改位号、备注、装配状态、确认状态，支持给行换料或直接新建物料，删除行。位号输入支持 `C1,C2`、`C1 C2`、`C1-C3`、`R1~R5` 等写法，保存时自动展开、去重、自然排序（`C1,C2,C10`）。**数量不再手填，由位号数自动决定**。BOM 明细是单一 AG Grid 表格（不按分类拆分），列头可筛选/排序，缺料行整行红色，顶部支持关键词/分类/确认状态/仅看缺料/属性筛选。
 - **导出 CSV**：工程详情页可将当前 BOM 导出为 UTF-8（带 BOM）CSV，列顺序固定，可在 Excel/WPS 中直接打开。
 - **筛选**：物料库顶部可按关键词、分类（横向标签）、厂商、封装、所属工程、库存状态（有可用 / 被占满 / 缺货 / 超占）、已用/未用，以及每个可筛选属性进行筛选（数值属性支持比较与区间）；统计区随全库数据联动更新（`/api/facets`）。
 
@@ -321,20 +335,21 @@ docker image rm bomcenter:0.2.1
 - 导入嘉立创 `.epro2` 工程时，包内的 `IMAGE/<docUuid>.webp`（原理图页、PCB 预览图）会被自动提取并随工程保存；导入向导第 2 步显示缩略图，第 3 步显示保存的图片数。
 - 工程详情页顶部显示「原理图 / PCB 预览」缩略图条，点击可全屏查看（支持左右切换、放大、下载）；没有图片的工程（CSV/Excel、旧 `.epro`）不显示该区域。
 - 图片限制：单张 ≤ 2MB、合计 ≤ 12MB、最多 30 张，超限跳过；支持 `webp`/`png`/`jpg`/`jpeg`。
+- **PCB 3D 预览（0.3.0）**：工程详情页顶部「3D 预览」按钮（工程有 PCB 数据时可用）打开 Three.js 三维视图：板框按实际外形挤出板厚（1.6mm），每个元件渲染为对应封装尺寸的方块并带旋转/顶层底层，支持正面、背面、复位，可**拖动旋转 · 滚轮缩放 · 右键平移**。数据来自导入时从 KiCad `.kicad_pcb`、Eagle `.brd`、嘉立创 `.epro2` 本地解析计算的结果，不依赖任何上传的 3D 模型或效果图。
 
 ### 给 AI 用的 MCP 接口
 
-在「设置 → MCP 接入」里打开服务并生成令牌后，外部 AI（Claude Desktop、Cursor、Codex 等）即可通过 `POST http://<站点>/mcp` 使用 9 个工具查询库存、校验新 BOM、找替代料，并把新 BOM 保存为草稿工程（不扣库存、不创建新物料）。客户端配置样例、Prompt 模板、工具参数与返回结构见 [docs/MCP.md](docs/MCP.md)。
+在「设置 → MCP 接入」里打开服务并生成令牌后，外部 AI（Claude Desktop、Cursor、Codex 等）即可通过 `POST http://<站点>/mcp` 使用 9 个工具查询库存、校验新 BOM、找替代料，并把新 BOM 保存为工程（不扣库存、不创建新物料）。客户端配置样例、Prompt 模板、工具参数与返回结构见 [docs/MCP.md](docs/MCP.md)。
 
 ### 筛选参数速查
 
-`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`stock`（`in`/`low`/`out`/`over`）、`in_stock`、`attr`、`sort`（含 `available`/`stock`/`reserved`）、`order`、`page`、`page_size`。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
+`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`stock`（`in`/`low`/`out`/`over`/`all`）、`include_unavailable`、`in_stock`、`attr`、`sort`（含 `available`/`stock`/`reserved`）、`order`、`page`、`page_size`。0.3.0：默认只列已入库（`in_library=true`）且可用量 > 0 的物料；传 `stock=all` 或 `include_unavailable=true` 可包含可用量 ≤ 0 的物料。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
 
 ---
 
 ## 支持格式与字段映射
 
-导入格式（CSV / Excel / 嘉立创工程）的详细说明、字段别名、位号与数量规则、去重键、属性抽取规则、限制与警告码见 [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md)。
+导入格式（CSV / Excel / 嘉立创工程 / KiCad / Eagle / Altium / kicad-cli 转换）的详细说明、字段别名、位号与数量规则、去重键、属性抽取规则、限制与警告码见 [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md)。
 
 数据表结构、内置分类/属性、自动归类规则、BOM 合并语义与存储位置见 [docs/DATA_MODEL.md](docs/DATA_MODEL.md)。
 
@@ -345,7 +360,7 @@ HTTP API 每个端点的请求/响应/错误码与示例见 [docs/API.md](docs/A
 ## 安全说明
 
 - **无内置账号，Docker 版默认不做鉴权**：所有能访问 `18086` 端口的人都能读写全部数据（含删除工程和物料）。请只部署在可信内网，并按需限制来源 IP。
-- **MCP 令牌等同站点写权限**（可保存草稿工程），请勿泄露；怀疑泄露时在「设置 → MCP 接入」轮换令牌，不用时关闭 MCP 开关。
+- **MCP 令牌等同站点写权限**（可保存工程），请勿泄露；怀疑泄露时在「设置 → MCP 接入」轮换令牌，不用时关闭 MCP 开关。
 - **公网暴露前**必须放在带认证的反向代理（如 Nginx Basic Auth / Authelia / 企业 SSO 网关）之后，并启用 HTTPS；建议保持容器端口只映射到内网地址或本机（如 `127.0.0.1:18086:8080`）再由反代转发。
 - 上传大小默认限制 32 MB（`BOM_MAX_UPLOAD_MB`），单次只能上传一个文件；zip 解析有防 zip-bomb 的大小/条目限制（见 [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md#限制与安全)）。文件类型按扩展名与内容（zip 魔数、文本探测）校验，暂存文件按 `BOM_STAGING_TTL_SECS` 过期清理。
 - 服务以非 root 用户（UID/GID 10001，数字 UID）运行在容器内；请勿随意加 `privileged` 或挂载宿主 `/`。
@@ -358,7 +373,7 @@ HTTP API 每个端点的请求/响应/错误码与示例见 [docs/API.md](docs/A
 
 ```
 bomcenter/
-├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.2.1）
+├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.3.0）
 ├── crates/bomcenter/
 │   ├── Cargo.toml
 │   ├── migrations/0001_init.sql        # 基础表结构（启动时自动迁移）
@@ -370,7 +385,7 @@ bomcenter/
 │   ├── Dockerfile                      # 多阶段构建：web -> server -> runtime（distroless，只拷贝编译产物）
 │   ├── docker-compose.yml              # 开发/自建镜像（build + 端口 + 卷）
 │   ├── docker-compose.deploy.yml       # 纯部署（无 build，供离线 docker load 后使用）
-│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.2.1）
+│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.3.0）
 ├── scripts/
 │   ├── build-web.sh                    # npm ci + npm run build
 │   ├── build-server.sh                 # cargo build --release --locked -p bomcenter

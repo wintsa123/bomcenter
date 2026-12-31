@@ -23,10 +23,10 @@ pub const SERVER_NAME: &str = "bomcenter";
 /// 首次 initialize 时返回给客户端的使用说明。
 pub fn instructions() -> String {
     "bomcenter 是本地电子元器件物料库与工程 BOM 管理服务。\
-     库存口径：stock_qty=现有库存，reserved_qty=已占用（正式且未扣减工程的 BOM 用量合计），\
+     库存口径：stock_qty=现有库存，reserved_qty=已占用（未扣减工程的 BOM 用量合计），\
      available_qty=可用量（现有 − 已占用，可为负）。\
      推荐流程：inventory_overview → search_parts（优先 available_qty 充足）→ check_bom（校验新 BOM 与替代料）\
-     → save_draft_bom（保存草稿工程，不扣库存、不创建新物料）→ 用户在网页端确认转正式。\
+     → save_bom（保存工程并计入占用，不扣库存、不创建新物料）。\
      所有库存数据以工具返回为准，不要编造。"
         .to_string()
 }

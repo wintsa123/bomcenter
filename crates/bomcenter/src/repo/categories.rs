@@ -26,7 +26,7 @@ impl From<CategoryRow> for Category {
 }
 
 const CATEGORY_LIST_SQL: &str = "SELECT c.id, c.name, c.sort_order, COUNT(p.id) AS part_count \
-     FROM categories c LEFT JOIN parts p ON p.category_id = c.id \
+     FROM categories c LEFT JOIN parts p ON p.category_id = c.id AND p.in_library = 1 \
      GROUP BY c.id ORDER BY c.sort_order ASC, c.id ASC";
 
 /// 列出全部分类（含每个分类的物料数），按 sort_order, id 排序。
@@ -42,7 +42,7 @@ pub async fn get_category(
 ) -> Result<Option<Category>, AppError> {
     let row: Option<CategoryRow> = sqlx::query_as(
         "SELECT c.id, c.name, c.sort_order, COUNT(p.id) AS part_count \
-         FROM categories c LEFT JOIN parts p ON p.category_id = c.id \
+         FROM categories c LEFT JOIN parts p ON p.category_id = c.id AND p.in_library = 1 \
          WHERE c.id = ? GROUP BY c.id",
     )
     .bind(id)

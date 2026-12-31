@@ -30,6 +30,7 @@ pub struct PartCore {
     pub description: String,
     pub datasheet_url: String,
     pub stock_qty: i64,
+    pub in_library: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -48,6 +49,7 @@ struct PartListRow {
     description: String,
     datasheet_url: String,
     stock_qty: i64,
+    in_library: i64,
     created_at: String,
     updated_at: String,
 }
@@ -116,7 +118,7 @@ pub async fn load_part_core(
 ) -> Result<Option<PartCore>, AppError> {
     let row: Option<PartCore> = sqlx::query_as(
         "SELECT id, dedupe_key, category_id, value, package, mpn, manufacturer, supplier, \
-         supplier_part, description, datasheet_url, stock_qty, created_at, updated_at \
+         supplier_part, description, datasheet_url, stock_qty, in_library, created_at, updated_at \
          FROM parts WHERE id = ?",
     )
     .bind(id)
@@ -148,7 +150,7 @@ pub async fn load_parts(
     let mut qb = QueryBuilder::<Sqlite>::new(
         "SELECT p.id, p.category_id, c.name AS category_name, p.value, p.package, p.mpn, \
          p.manufacturer, p.supplier, p.supplier_part, p.description, p.datasheet_url, \
-         p.stock_qty, p.created_at, p.updated_at \
+         p.stock_qty, p.in_library, p.created_at, p.updated_at \
          FROM parts p JOIN categories c ON c.id = p.category_id WHERE p.id IN (",
     );
     for (i, id) in unique_ids.iter().enumerate() {
@@ -278,6 +280,7 @@ pub async fn load_parts(
                 stock_qty: row.stock_qty,
                 reserved_qty,
                 available_qty: row.stock_qty - reserved_qty,
+                in_library: row.in_library != 0,
                 attributes,
                 usage,
                 created_at: row.created_at,
@@ -357,6 +360,8 @@ pub struct PartListQuery {
     pub desc: bool,
     pub page: i64,
     pub page_size: i64,
+    /// 为 true 时不隐藏“可用量 <= 0”的物料（供管理/MCP 查看完整库）。
+    pub include_unavailable: bool,
 }
 
 impl Default for PartListQuery {
@@ -375,6 +380,7 @@ impl Default for PartListQuery {
             desc: true,
             page: 1,
             page_size: 50,
+            include_unavailable: false,
         }
     }
 }
@@ -620,6 +626,17 @@ fn push_part_filters(
                 started = true;
             }
         };
+    }
+
+    // 物料库只显示已入库（in_library=1）的物料；工程导入生成但尚未入库的物料不显示。
+    next_cond!();
+    qb.push("p.in_library = 1");
+
+    // 默认隐藏可用量为 0（或负数）的物料；显式库存筛选（low/out/over）或
+    // include_unavailable=true 时放开。
+    if q.stock.is_none() && !q.include_unavailable {
+        next_cond!();
+        qb.push(AVAILABLE_SQL).push(" > 0");
     }
 
     // q：在 value/mpn/manufacturer/supplier_part/description 上做 ASCII 不区分大小写的子串匹配
@@ -932,6 +949,18 @@ pub async fn find_or_create_part(
     conn: &mut SqliteConnection,
     input: &PartInput,
 ) -> Result<(i64, bool), AppError> {
+    find_or_create_part_with_library(conn, input, false).await
+}
+
+/// 同 [`find_or_create_part`]，可指定新物料是否直接加入物料库（`in_library`）。
+///
+/// - 手动创建（POST /api/parts 或 MCP 创建）传 `true`；
+/// - 工程 BOM 里手动新建的物料传 `false`（需要在工程页通过“添加到物料库”入库）。
+pub async fn find_or_create_part_with_library(
+    conn: &mut SqliteConnection,
+    input: &PartInput,
+    in_library: bool,
+) -> Result<(i64, bool), AppError> {
     // 1) 规范化与校验
     let value = trim_to_string(input.value.as_deref());
     let package = trim_to_string(input.package.as_deref());
@@ -987,6 +1016,7 @@ pub async fn find_or_create_part(
         description,
         datasheet_url,
         stock_qty,
+        in_library: if in_library { 1 } else { 0 },
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -1000,14 +1030,20 @@ pub async fn find_or_create_part(
                 .await?;
         if let Some(existing_id) = existing_id {
             reuse_part(conn, existing_id, &incoming, &resolved_attrs).await?;
+            if in_library {
+                sqlx::query("UPDATE parts SET in_library = 1 WHERE id = ? AND in_library = 0")
+                    .bind(existing_id)
+                    .execute(&mut *conn)
+                    .await?;
+            }
             return Ok((existing_id, true));
         }
 
         let now = now_iso();
         let res = sqlx::query(
             "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, \
-             supplier, supplier_part, description, datasheet_url, stock_qty, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             supplier, supplier_part, description, datasheet_url, stock_qty, in_library, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&incoming.dedupe_key)
         .bind(incoming.category_id)
@@ -1020,6 +1056,7 @@ pub async fn find_or_create_part(
         .bind(&incoming.description)
         .bind(&incoming.datasheet_url)
         .bind(incoming.stock_qty)
+        .bind(incoming.in_library)
         .bind(&now)
         .bind(&now)
         .execute(&mut *conn)
@@ -1049,7 +1086,7 @@ pub async fn create_part(
     input: &PartInput,
 ) -> Result<PartSaveResponse, AppError> {
     let mut tx = pool.begin().await?;
-    let (id, reused) = find_or_create_part(&mut tx, input).await?;
+    let (id, reused) = find_or_create_part_with_library(&mut tx, input, true).await?;
     // 新建物料时若填写了初始库存，补写一条 set 流水（复用已有物料时不改库存）。
     let initial_stock = input.stock_qty.unwrap_or(0);
     if !reused && initial_stock > 0 {

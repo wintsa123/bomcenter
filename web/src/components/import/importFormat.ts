@@ -9,7 +9,10 @@ import type {
 
 /** 上传控件 accept：表格、嘉立创工程与相关压缩包。 */
 export const ACCEPT_IMPORT_FILES =
-  '.csv,.xlsx,.xls,.xlsb,.ods,.epro2,.epro,.eprj3,.zip,.esch,.esch2';
+  '.csv,.xlsx,.xls,.xlsb,.ods,.epro2,.epro,.eprj3,.zip,.esch,.esch2,' +
+  // KiCad 6+ / Eagle / Altium / OrCAD / PADS / DipTrace / CADSTAR / LTspice 等
+  '.kicad_pcb,.kicad_sch,.kicad_pro,.sch,.brd,.schdoc,.pcbdoc,.prjpcb,' +
+  '.dsn,.asc,.dip,.dch,.csa,.cpa,.ltspice,.pcb,.pcb2,.sol,.fab,.prj,.pcad';
 
 /** 后端限制单文件不超过 32 MB，前端提前拦截并提示。 */
 export const MAX_IMPORT_BYTES = 32 * 1024 * 1024;
@@ -41,7 +44,7 @@ export const MAPPING_FIELDS: MappingFieldDef[] = [
 ];
 
 export const IMPORT_MODE_LABELS: Record<ImportMode, string> = {
-  create: '新建工程',
+  create: '导入为新工程',
   replace: '覆盖已有工程',
   merge: '合并追加',
 };
@@ -181,3 +184,6 @@ export function existingProjectIdFromError(error: unknown): number | null {
   const value = (details as { existing_project_id?: unknown }).existing_project_id;
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
+
+// 识别格式展示名（与来源类型标签一致）：从 partUtils 统一导出，方便导入向导复用。
+export { detectedFormatLabel } from '../partUtils';

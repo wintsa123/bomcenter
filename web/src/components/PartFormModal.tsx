@@ -339,7 +339,7 @@ export default function PartFormModal({
               label="现有库存"
               name="stock_qty"
               rules={[{ type: 'number', min: 0, message: '现有库存不能小于 0' }]}
-              extra="现有库存（手头实物数量），可用量 = 现有 − 已占用"
+              extra="现有库存（手头实物数量）"
             >
               <InputNumber
                 min={0}

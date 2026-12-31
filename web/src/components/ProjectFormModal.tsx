@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { apiPatch, apiPost, errorMessage } from '../api/client';
+import { apiPatch, errorMessage } from '../api/client';
 import type { ProjectSummary } from '../api/types';
 
 export interface ProjectFormModalProps {
   open: boolean;
-  /** 传入表示编辑（重命名/改描述），不传表示新建工程。 */
-  project?: Pick<ProjectSummary, 'id' | 'name' | 'description'> | null;
+  project: Pick<ProjectSummary, 'id' | 'name' | 'description'>;
   onCancel: () => void;
   onSaved: (project: ProjectSummary) => void;
 }
@@ -17,14 +16,12 @@ interface ProjectFormValues {
   description?: string;
 }
 
-/** 新建工程 / 编辑工程信息（名称 + 描述）弹窗。 */
 export default function ProjectFormModal({ open, project, onCancel, onSaved }: ProjectFormModalProps) {
   const [form] = Form.useForm<ProjectFormValues>();
   const [submitError, setSubmitError] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
-  const projectId = project?.id ?? null;
-  const isEdit = projectId != null;
+  const projectId = project.id;
 
   useEffect(() => {
     if (!open) return;
@@ -38,14 +35,11 @@ export default function ProjectFormModal({ open, project, onCancel, onSaved }: P
   }, [open, projectId]);
 
   const mutation = useMutation<ProjectSummary, unknown, { name: string; description: string }>({
-    mutationFn: (payload) =>
-      isEdit
-        ? apiPatch<ProjectSummary>(`projects/${projectId}`, payload)
-        : apiPost<ProjectSummary>('projects', payload),
+    mutationFn: (payload) => apiPatch<ProjectSummary>(`projects/${projectId}`, payload),
     onSuccess: (saved) => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
       queryClient.invalidateQueries({ queryKey: ['facets'] });
-      if (isEdit) queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
       onSaved(saved);
     },
     onError: (error) => {
@@ -71,7 +65,7 @@ export default function ProjectFormModal({ open, project, onCancel, onSaved }: P
   return (
     <Modal
       open={open}
-      title={isEdit ? '编辑工程' : '新建工程'}
+      title="编辑工程"
       width={520}
       forceRender
       maskClosable={false}
@@ -87,7 +81,7 @@ export default function ProjectFormModal({ open, project, onCancel, onSaved }: P
           loading={mutation.isPending}
           onClick={() => form.submit()}
         >
-          {isEdit ? '保存' : '创建'}
+          保存
         </Button>,
       ]}
     >

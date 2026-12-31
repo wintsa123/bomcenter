@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Col, Form, Input, InputNumber, Modal, Row } from 'antd';
+import { Alert, App, Button, Col, Form, Input, Modal, Row } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiPatch, apiPost, errorMessage } from '../api/client';
@@ -22,7 +22,6 @@ export interface BomItemFormModalProps {
 interface BomItemFormValues {
   part_id?: number;
   designators?: string;
-  qty?: number | null;
   note?: string;
   assembly?: string;
   confirm_status?: string;
@@ -49,8 +48,9 @@ function PartPickerField({ value, onChange, onCreate, placeholder }: PartPickerF
 
 /**
  * BOM 行新增/编辑弹窗：
- * - 新建：选择已有物料（PartPicker）或现场新建物料，填写位号/数量/备注/装配/确认状态；
+ * - 新建：选择已有物料（PartPicker）或现场新建物料，填写位号/备注/装配/确认状态；
  * - 编辑：可修改各项字段，或替换物料（同工程已有该物料时后端自动合并，返回合并后的行）。
+ * - 0.3.0：数量不再手填，由位号数自动决定（「R1-R3」= 3 件）。
  */
 export default function BomItemFormModal({
   open,
@@ -81,7 +81,6 @@ export default function BomItemFormModal({
       form.setFieldsValue({
         part_id: item.part_id,
         designators: item.designators ?? '',
-        qty: item.qty,
         note: item.note ?? '',
         assembly: item.assembly ?? '',
         confirm_status: item.confirm_status ?? '',
@@ -91,7 +90,6 @@ export default function BomItemFormModal({
       form.setFieldsValue({
         part_id: undefined,
         designators: '',
-        qty: null,
         note: '',
         assembly: '',
         confirm_status: '',
@@ -126,10 +124,6 @@ export default function BomItemFormModal({
       form.setFields([{ name: 'part_id', errors: ['请选择物料'] }]);
       return;
     }
-    const normalizedQty =
-      typeof values.qty === 'number' && Number.isFinite(values.qty)
-        ? Math.max(0, Math.round(values.qty))
-        : undefined;
 
     if (mode === 'edit' && item) {
       const payload: Record<string, unknown> = {
@@ -138,7 +132,6 @@ export default function BomItemFormModal({
         assembly: trim(values.assembly),
         confirm_status: trim(values.confirm_status),
       };
-      if (normalizedQty != null) payload.qty = normalizedQty;
       if (partId !== item.part_id) payload.part_id = partId;
       mutation.mutate(payload);
       return;
@@ -147,7 +140,6 @@ export default function BomItemFormModal({
     const payload: Record<string, unknown> = { part_id: partId };
     const designators = trim(values.designators);
     if (designators) payload.designators = designators;
-    if (normalizedQty != null) payload.qty = normalizedQty;
     const note = trim(values.note);
     if (note) payload.note = note;
     const assembly = trim(values.assembly);
@@ -211,29 +203,13 @@ export default function BomItemFormModal({
           </Form.Item>
 
           <Row gutter={12}>
-            <Col xs={24} sm={14}>
+            <Col xs={24} sm={12}>
               <Form.Item
                 label="位号"
                 name="designators"
-                extra="多个位号用逗号分隔（如 C1,C2 或 C1-C3），保存后由后端自动整理为规范格式。"
+                extra="多个位号用逗号分隔（如 C1,C2 或 C1-C3），保存后由后端自动整理；数量 = 位号个数。"
               >
                 <Input placeholder="如 C1,C2 或 C1-C3" allowClear />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={10}>
-              <Form.Item
-                label="数量"
-                name="qty"
-                rules={isEdit ? [{ required: true, message: '请输入数量' }] : undefined}
-                extra={isEdit ? undefined : '留空时后端按位号数或 1 自动确定。'}
-              >
-                <InputNumber
-                  min={0}
-                  max={1_000_000}
-                  precision={0}
-                  style={{ width: '100%' }}
-                  placeholder="数量"
-                />
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>

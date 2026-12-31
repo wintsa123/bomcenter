@@ -25,7 +25,7 @@ services:
       #   NPM_REGISTRY: https://registry.npmmirror.com
       #   CARGO_REGISTRY: sparse+https://rsproxy.cn/index/
       #   RUNTIME_IMAGE: m.daocloud.io/gcr.io/distroless/cc-debian12   # 拉不动 gcr.io 时的镜像站
-    image: bomcenter:0.2.1
+    image: bomcenter:0.3.0
     container_name: bomcenter
     ports:
       # 宿主机端口:容器端口（容器内固定监听 8080，见 Dockerfile 的 BOM_BIND）

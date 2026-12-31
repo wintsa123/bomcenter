@@ -37,6 +37,8 @@ impl BomItemRow {
             confirm_status: self.confirm_status,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            is_shortage: false,
+            shortage_qty: 0,
             part,
         }
     }
@@ -66,6 +68,16 @@ fn validate_qty(q: i64) -> Result<i64, AppError> {
             "INVALID_QTY",
             "数量必须在 0 到 1000000 之间",
         ))
+    }
+}
+
+/// 数量 = 位号数量（位号为空时按 1 处理），用于不允许手填数量的 0.3.0 语义。
+fn qty_from_designators(designators: &str) -> i64 {
+    let n = count_designators(designators) as i64;
+    if n <= 0 {
+        1
+    } else {
+        n
     }
 }
 
@@ -218,7 +230,12 @@ pub async fn add_or_merge_item(
     let now = now_iso();
     if let Some(row) = existing {
         let merged_designators = merge_designators(&row.designators, &designators);
-        let merged_qty = row.qty + qty;
+        // 0.3.0：数量由位号数决定；只有位号都为空时才回退到相加。
+        let merged_qty = if count_designators(&merged_designators) > 0 {
+            qty_from_designators(&merged_designators)
+        } else {
+            row.qty + qty
+        };
         let merged_note = merge_notes(&row.note, note);
         let merged_assembly = if row.assembly.is_empty() {
             assembly.to_string()
@@ -245,6 +262,12 @@ pub async fn add_or_merge_item(
         .await?;
         Ok((row.id, true))
     } else {
+        // 0.3.0：新建行同样以位号数为准；无位号时保留传入的 qty（至少 1）。
+        let effective_qty = if count_designators(&designators) > 0 {
+            qty_from_designators(&designators)
+        } else {
+            qty.max(1)
+        };
         let res = sqlx::query(
             "INSERT INTO bom_items (project_id, part_id, designators, qty, note, assembly, \
              confirm_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -252,7 +275,7 @@ pub async fn add_or_merge_item(
         .bind(project_id)
         .bind(part_id)
         .bind(&designators)
-        .bind(qty)
+        .bind(effective_qty)
         .bind(note)
         .bind(assembly)
         .bind(confirm_status)
@@ -280,23 +303,17 @@ pub async fn add_item(
             ensure_part_exists(&mut tx, *pid).await?;
             *pid
         }
-        (None, Some(new_part)) => crate::repo::parts::find_or_create_part(&mut tx, new_part).await?.0,
+        (None, Some(new_part)) => {
+            crate::repo::parts::find_or_create_part(&mut tx, new_part).await?.0
+        }
         (Some(_), Some(_)) => return Err(part_conflict_error()),
         (None, None) => return Err(part_required_error()),
     };
 
     let designators = normalize_designators(input.designators.as_deref().unwrap_or(""));
-    let qty = match input.qty {
-        Some(q) => validate_qty(q)?,
-        None => {
-            let n = count_designators(&designators) as i64;
-            if n == 0 {
-                1
-            } else {
-                n
-            }
-        }
-    };
+    // 0.3.0：数量不再手填，始终由位号数决定；保留 input.qty 字段只为兼容旧客户端（忽略）。
+    let _ = input.qty;
+    let qty = qty_from_designators(&designators);
     let note = input.note.as_deref().map(str::trim).unwrap_or("");
     let assembly = input.assembly.as_deref().map(str::trim).unwrap_or("");
     let confirm_status = input.confirm_status.as_deref().map(str::trim).unwrap_or("");
@@ -364,9 +381,20 @@ pub async fn patch_item(
     if let Some(d) = &input.designators {
         designators = normalize_designators(d);
     }
+    // 0.3.0：数量由位号数决定；传了 designators 时按新位号重算（忽略手填 qty），
+    // 只改其他字段时保持原数量。
     let mut qty = current.qty;
+    if let Some(d) = &input.designators {
+        let normalized = normalize_designators(d);
+        if count_designators(&normalized) > 0 {
+            qty = qty_from_designators(&normalized);
+        }
+    }
     if let Some(q) = input.qty {
-        qty = validate_qty(q)?;
+        // 兼容旧客户端：手动 qty 仅在“没有位号”的行上仍然生效
+        if count_designators(&designators) == 0 {
+            qty = validate_qty(q)?;
+        }
     }
     let mut note = current.note.clone();
     if let Some(n) = &input.note {
@@ -399,7 +427,11 @@ pub async fn patch_item(
                 .await?;
             if let Some(other) = other {
                 let merged_designators = merge_designators(&other.designators, &designators);
-                let merged_qty = other.qty + qty;
+                let merged_qty = if count_designators(&merged_designators) > 0 {
+                    qty_from_designators(&merged_designators)
+                } else {
+                    other.qty + qty
+                };
                 let merged_note = merge_notes(&other.note, &note);
                 let merged_assembly = if other.assembly.is_empty() {
                     assembly

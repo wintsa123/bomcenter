@@ -4,7 +4,7 @@ import ImportWarnings from './ImportWarnings';
 import { IMPORT_MODE_LABELS } from './importFormat';
 
 const DONE_SUBTITLE: Record<ImportMode, string> = {
-  create: '已新建工程并导入 BOM',
+  create: '已导入工程',
   replace: '已覆盖目标工程 BOM',
   merge: '已合并追加到目标工程',
 };
@@ -76,7 +76,7 @@ export default function ImportDoneStep({
         <div className="import-footer-right">
           <Button onClick={onContinue}>继续导入</Button>
           <Button type="primary" onClick={onViewProject}>
-            查看工程 BOM
+            查看工程
           </Button>
         </div>
       </div>

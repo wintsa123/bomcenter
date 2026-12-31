@@ -45,7 +45,7 @@ async fn top_values(
     // column 只来自本模块内部常量调用，不拼接用户输入
     let sql = format!(
         "SELECT {column} AS value, COUNT(*) AS count FROM parts \
-         WHERE {column} <> '' GROUP BY {column} \
+         WHERE {column} <> '' AND in_library = 1 GROUP BY {column} \
          ORDER BY COUNT(*) DESC, {column} ASC LIMIT {FACET_VALUE_LIMIT}"
     );
     let rows: Vec<ValueCountRow> = sqlx::query_as(&sql).fetch_all(&mut *conn).await?;
@@ -61,7 +61,7 @@ async fn top_values(
 /// 组装 GET /api/facets 所需全部数据。
 pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse, AppError> {
     // 1) 统计
-    let parts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parts")
+    let parts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parts WHERE in_library = 1")
         .fetch_one(&mut *conn)
         .await?;
     let projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
@@ -70,26 +70,25 @@ pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse,
     let bom_items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bom_items")
         .fetch_one(&mut *conn)
         .await?;
-    let used_parts: i64 =
-        sqlx::query_scalar("SELECT COUNT(DISTINCT part_id) FROM bom_items")
+    let used_parts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT bi.part_id) FROM bom_items bi \
+         JOIN parts p ON p.id = bi.part_id WHERE p.in_library = 1",
+    )
             .fetch_one(&mut *conn)
             .await?;
-    let total_stock: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(stock_qty), 0) FROM parts")
-        .fetch_one(&mut *conn)
-        .await?;
+    let total_stock: i64 =
+        sqlx::query_scalar("SELECT COALESCE(SUM(stock_qty), 0) FROM parts WHERE in_library = 1")
+            .fetch_one(&mut *conn)
+            .await?;
     // 低库存/缺料物料：可用量（现有 − 已占用）<= 0 的物料数
     let low_stock_parts: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM parts p \
-         WHERE (p.stock_qty - (SELECT COALESCE(SUM(bi.qty), 0) FROM bom_items bi \
+         WHERE p.in_library = 1 AND (p.stock_qty - (SELECT COALESCE(SUM(bi.qty), 0) FROM bom_items bi \
              JOIN projects pr ON pr.id = bi.project_id \
              WHERE bi.part_id = p.id AND pr.status = 'active' AND pr.stock_consumed = 0)) <= 0",
     )
     .fetch_one(&mut *conn)
     .await?;
-    let draft_projects: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE status = 'draft'")
-            .fetch_one(&mut *conn)
-            .await?;
     let stats = Stats {
         parts,
         projects,
@@ -98,7 +97,6 @@ pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse,
         unused_parts: parts - used_parts,
         total_stock,
         low_stock_parts,
-        draft_projects,
     };
 
     // 2) 分类（含物料数）
@@ -125,9 +123,11 @@ pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse,
     let defs = crate::repo::attributes::load_defs(conn).await?;
 
     let value_rows: Vec<AttrValueRow> = sqlx::query_as(
-        "SELECT attribute_id, value_text, value_num, COUNT(*) AS count \
-         FROM part_attributes GROUP BY attribute_id, value_text, value_num \
-         ORDER BY COUNT(*) DESC, value_text ASC",
+        "SELECT pa.attribute_id AS attribute_id, pa.value_text AS value_text, \
+         pa.value_num AS value_num, COUNT(*) AS count \
+         FROM part_attributes pa JOIN parts p ON p.id = pa.part_id \
+         WHERE p.in_library = 1 GROUP BY pa.attribute_id, pa.value_text, pa.value_num \
+         ORDER BY COUNT(*) DESC, pa.value_text ASC",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -144,8 +144,10 @@ pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse,
     }
 
     let minmax_rows: Vec<AttrMinMaxRow> = sqlx::query_as(
-        "SELECT attribute_id, MIN(value_num) AS min_num, MAX(value_num) AS max_num \
-         FROM part_attributes WHERE value_num IS NOT NULL GROUP BY attribute_id",
+        "SELECT pa.attribute_id AS attribute_id, MIN(pa.value_num) AS min_num, \
+         MAX(pa.value_num) AS max_num FROM part_attributes pa \
+         JOIN parts p ON p.id = pa.part_id WHERE p.in_library = 1 AND pa.value_num IS NOT NULL \
+         GROUP BY pa.attribute_id",
     )
     .fetch_all(&mut *conn)
     .await?;

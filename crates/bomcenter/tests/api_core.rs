@@ -1027,11 +1027,13 @@ async fn seed_parts(app: &TestApp) -> Seed {
     let resistor = category_id(app, "电阻").await;
     let cap = category_id(app, "电容").await;
     let inductor = category_id(app, "电感/变压器").await;
+    // 0.3.0：默认物料库列表隐藏可用量 <= 0 的物料，这里给足库存以便被列表查到
     let a = create_part(
         app,
         json!({
             "category_id": cap, "value": "10uF", "package": "0805", "mpn": "CL21",
             "manufacturer": "三星", "supplier_part": "C100", "description": "贴片电容 10uF 16V",
+            "stock_qty": 100,
             "attributes": {"voltage_rating": "16V", "tempco": "X5R", "tolerance": "±10%"}
         }),
     )
@@ -1040,7 +1042,7 @@ async fn seed_parts(app: &TestApp) -> Seed {
         app,
         json!({
             "category_id": cap, "value": "22uF", "package": "1206", "mpn": "CL32",
-            "manufacturer": "村田", "supplier_part": "C200", "description": "贴片电容 22uF 50V",
+            "manufacturer": "村田", "supplier_part": "C200", "description": "贴片电容 22uF 50V", "stock_qty": 100,
             "attributes": {"voltage_rating": "50V", "tempco": "X7R", "tolerance": "±10%"}
         }),
     )
@@ -1049,7 +1051,7 @@ async fn seed_parts(app: &TestApp) -> Seed {
         app,
         json!({
             "category_id": resistor, "value": "10kΩ", "package": "0603", "mpn": "RC0603",
-            "manufacturer": "国巨", "supplier_part": "C300",
+            "manufacturer": "国巨", "supplier_part": "C300", "stock_qty": 100,
             "attributes": {"voltage_rating": "75V", "tolerance": "±1%", "power": "0.1W"}
         }),
     )
@@ -1058,7 +1060,7 @@ async fn seed_parts(app: &TestApp) -> Seed {
         app,
         json!({
             "category_id": resistor, "value": "100%", "package": "0402", "mpn": "RC0402",
-            "manufacturer": "Yageo", "attributes": {"tolerance": "±5%"}
+            "manufacturer": "Yageo", "stock_qty": 100, "attributes": {"tolerance": "±5%"}
         }),
     )
     .await;
@@ -1066,7 +1068,7 @@ async fn seed_parts(app: &TestApp) -> Seed {
         app,
         json!({
             "category_id": inductor, "value": "10uH", "package": "0805", "mpn": "L0805",
-            "manufacturer": "TDK", "supplier_part": "C500",
+            "manufacturer": "TDK", "supplier_part": "C500", "stock_qty": 100,
             "attributes": {"impedance": "600Ω"}
         }),
     )
@@ -1075,7 +1077,7 @@ async fn seed_parts(app: &TestApp) -> Seed {
         app,
         json!({
             "category_id": inductor, "value": "4.7uH", "package": "0603", "mpn": "L0603",
-            "manufacturer": "Samsung", "supplier_part": "C600"
+            "manufacturer": "Samsung", "supplier_part": "C600", "stock_qty": 100
         }),
     )
     .await;
@@ -1600,7 +1602,8 @@ async fn projects_and_bom_items_flow() {
     let merged = r.json();
     assert_eq!(merged["id"], item_a_id);
     assert_eq!(merged["designators"], "C1,C2,C3");
-    assert_eq!(merged["qty"], 7);
+    // 0.3.0：数量由位号数决定（合并后 C1,C2,C3 共 3 个）；手填 qty 被忽略
+    assert_eq!(merged["qty"], 3);
     assert_eq!(merged["note"], "备注1；备注2");
     assert_eq!(merged["assembly"], "SMT");
     assert_eq!(merged["confirm_status"], "待确认");
@@ -1635,7 +1638,8 @@ async fn projects_and_bom_items_flow() {
     let item_c = r.json();
     let item_c_id = item_c["id"].as_i64().unwrap();
     assert_eq!(item_c["designators"], "R2,R10");
-    assert_eq!(item_c["qty"], 4);
+    // 0.3.0：数量由位号数决定（R2,R10 = 2）
+    assert_eq!(item_c["qty"], 2);
 
     // 错误分支
     let r = app
@@ -1656,30 +1660,33 @@ async fn projects_and_bom_items_flow() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.error_code(), "PART_NOT_FOUND");
+    // 0.3.0：qty 不再手填（由位号数决定），旧的 qty 参数被忽略而不是报 INVALID_QTY
     let r = app
         .post(
             &format!("/api/projects/{main_id}/items"),
             json!({"part_id": part_a, "qty": 1_000_001}),
         )
         .await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.error_code(), "INVALID_QTY");
+    assert_status(&r, StatusCode::OK, "手填 qty 被忽略（由位号数决定）");
+    let ignored = r.json();
+    // 合并到已有行 C1,C2,C3 → 数量仍为位号数 3
+    assert_eq!(ignored["qty"], 3);
     let r = app
         .post("/api/projects/999999/items", json!({"part_id": part_a}))
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.error_code(), "PROJECT_NOT_FOUND");
-    // 显式 qty=0 允许（合并到已有行 → qty 不变）
+    // 手填 qty=0 同样被忽略；合并到已有行后数量 = 位号数（C1,C2,C3 + C9 = 4）
     let r = app
         .post(
             &format!("/api/projects/{main_id}/items"),
             json!({"part_id": part_a, "qty": 0, "designators": "C9"}),
         )
         .await;
-    assert_status(&r, StatusCode::OK, "qty=0 允许");
+    assert_status(&r, StatusCode::OK, "qty=0 忽略");
     let zero = r.json();
     assert_eq!(zero["id"], item_a_id);
-    assert_eq!(zero["qty"], 7);
+    assert_eq!(zero["qty"], 4);
     assert_eq!(zero["designators"], "C1,C2,C3,C9");
 
     // 详情：排序 category.sort_order, category.name, 位号自然序；每行带完整 Part
@@ -1694,13 +1701,15 @@ async fn projects_and_bom_items_flow() {
     assert_eq!(items[1]["id"], item_c_id);
     assert_eq!(items[2]["id"], item_a_id);
     let cap_item = &items[2];
-    assert_eq!(cap_item["part"]["usage"][0]["qty"], 7);
+    // 0.3.0：qty 由位号数决定，C1,C2,C3,C9 = 4
+    assert_eq!(cap_item["part"]["usage"][0]["qty"], 4);
     assert_eq!(cap_item["part"]["usage"][0]["designators"], "C1,C2,C3,C9");
     assert_eq!(cap_item["part"]["attributes"].as_array().unwrap().len(), 2);
     // 工程汇总
     assert_eq!(detail["project"]["line_count"], 3);
     assert_eq!(detail["project"]["part_count"], 3);
-    assert_eq!(detail["project"]["total_qty"], 7 + 3 + 4);
+    // R1,R2,R3=3；R2,R10=2；C1,C2,C3,C9=4 → 9
+    assert_eq!(detail["project"]["total_qty"], 3 + 2 + 4);
     assert_eq!(detail["project"]["category_count"], 2);
 
     // --- PATCH BOM 行：编辑数量/位号/文本字段 ---
@@ -1719,7 +1728,8 @@ async fn projects_and_bom_items_flow() {
     let patched = r.json();
     assert_eq!(patched["id"], item_c_id);
     assert_eq!(patched["designators"], "R1,R2");
-    assert_eq!(patched["qty"], 9);
+    // 0.3.0：PATCH 改了位号，qty 由位号数重算（R1,R2 = 2）；手填 qty=9 被忽略
+    assert_eq!(patched["qty"], 2);
     assert_eq!(patched["note"], "新备注");
     assert_eq!(patched["assembly"], "DIP");
     assert_eq!(patched["confirm_status"], "已确认");
@@ -1743,17 +1753,40 @@ async fn projects_and_bom_items_flow() {
     assert_eq!(cleared["assembly"], "");
     assert_eq!(cleared["confirm_status"], "已确认");
     assert_eq!(cleared["designators"], "R1,R2");
-    assert_eq!(cleared["qty"], 9);
-
-    // PATCH 错误分支
+    assert_eq!(cleared["qty"], 2);
+    // 只改其他字段时数量保持不变；不再有手填 qty 校验（qty 被忽略）
     let r = app
         .patch(
             &format!("/api/projects/{main_id}/items/{item_c_id}"),
             json!({"qty": -1}),
         )
         .await;
+    assert_status(&r, StatusCode::OK, "qty 由位号数决定，手填值被忽略");
+    assert_eq!(r.json()["qty"], 2);
+    // 没有位号的行上，手填 qty 才生效 → 负值仍被校验拒绝
+    // 为构造“无位号行”临时创建一个新物料（位号为空的行 qty 才能手填）
+    let no_desig_part = create_part(
+        &app,
+        json!({"category_id": resistor, "value": "9kΩ", "package": "0603", "mpn": "RC9k"}),
+    )
+    .await;
+    let r = app
+        .post(
+            &format!("/api/projects/{main_id}/items"),
+            json!({"part_id": no_desig_part, "designators": ""}),
+        )
+        .await;
+    assert_status(&r, StatusCode::OK, "无位号行");
+    let no_desig_id = r.json()["id"].as_i64().unwrap();
+    let r = app
+        .patch(
+            &format!("/api/projects/{main_id}/items/{no_desig_id}"),
+            json!({"qty": -1}),
+        )
+        .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.error_code(), "INVALID_QTY");
+    assert_status(&app.delete(&format!("/api/projects/{main_id}/items/{no_desig_id}")).await, StatusCode::NO_CONTENT, "删除无位号行");
     let r = app
         .patch(
             &format!("/api/projects/{main_id}/items/{item_c_id}"),
@@ -1799,16 +1832,16 @@ async fn projects_and_bom_items_flow() {
     assert_eq!(usage.len(), 2);
     assert_eq!(usage[0]["project_id"], main_id);
     assert_eq!(usage[0]["project_name"], "主控板");
-    assert_eq!(usage[0]["qty"], 7);
+    assert_eq!(usage[0]["qty"], 4);
     assert_eq!(usage[0]["designators"], "C1,C2,C3,C9");
     assert_eq!(usage[1]["project_id"], ascii_id);
     assert_eq!(usage[1]["project_name"], "TestBoard");
-    assert_eq!(usage[1]["qty"], 4);
+    assert_eq!(usage[1]["qty"], 2);
     assert_eq!(usage[1]["designators"], "C1,C5");
     let d2 = app.get_json(&format!("/api/projects/{ascii_id}")).await;
     assert_eq!(d2["project"]["line_count"], 1);
     assert_eq!(d2["project"]["part_count"], 1);
-    assert_eq!(d2["project"]["total_qty"], 4);
+    assert_eq!(d2["project"]["total_qty"], 2);
     assert_eq!(d2["project"]["category_count"], 1);
 
     // --- 替换物料 + merge 缺省 true：合并进同工程已有同 part_id 的行 ---
@@ -1838,7 +1871,8 @@ async fn projects_and_bom_items_flow() {
     assert_eq!(merged["id"], item_b_id, "返回合并后的另一行（id 可能变化）");
     assert_eq!(merged["part_id"], part_new);
     assert_eq!(merged["designators"], "R1,R2,R3,R4");
-    assert_eq!(merged["qty"], 5);
+    // 0.3.0：合并后数量 = 位号数 4
+    assert_eq!(merged["qty"], 4);
     assert_eq!(merged["note"], "合并备注");
     // other.assembly 为空 → 取当前行（空）；other.confirm_status 为空 → 取当前行「已确认」
     assert_eq!(merged["assembly"], "");
@@ -1887,7 +1921,8 @@ async fn projects_and_bom_items_flow() {
     assert_eq!(replaced["id"], item_b_id);
     assert_eq!(replaced["part_id"], part_c);
     assert_eq!(replaced["designators"], "R1,R2,R3,R4", "未传 designators 不变");
-    assert_eq!(replaced["qty"], 5);
+    // 0.3.0：数量 = 位号数 4
+    assert_eq!(replaced["qty"], 4);
 
     // --- new_part 替换：找不到重复行 → 当前行 part_id 指向新物料 ---
     let r = app
@@ -1944,7 +1979,8 @@ async fn projects_and_bom_items_flow() {
     assert_eq!(items[1]["id"], item_a_id);
     assert_eq!(detail["project"]["line_count"], 2);
     assert_eq!(detail["project"]["part_count"], 2);
-    assert_eq!(detail["project"]["total_qty"], 5 + 7);
+    // item_b(R30)=1 + item_a(C1,C2,C3,C9)=4 → 5
+    assert_eq!(detail["project"]["total_qty"], 1 + 4);
     assert_eq!(detail["project"]["category_count"], 2);
 
     // --- PATCH 工程 ---
@@ -2027,7 +2063,7 @@ async fn projects_and_bom_items_flow() {
     let usage = part["usage"].as_array().unwrap();
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0]["project_id"], main_id);
-    assert_eq!(usage[0]["qty"], 7);
+    assert_eq!(usage[0]["qty"], 4);
     assert_eq!(usage[0]["designators"], "C1,C2,C3,C9");
     let part_b_now = app.get_json(&format!("/api/parts/{part_b}")).await;
     assert!(part_b_now["usage"].as_array().unwrap().is_empty());
@@ -2103,7 +2139,8 @@ async fn delete_part_in_use_and_force() {
     assert_eq!(projects.len(), 2);
     assert_eq!(projects[0]["project_id"], proj1);
     assert_eq!(projects[0]["project_name"], "工程一");
-    assert_eq!(projects[0]["qty"], 5, "同工程两行 qty 聚合：2 + 3");
+    // 0.3.0：两行位号 C1,C2 与 R1 合并后数量 = 位号数 3（不再手填相加）
+    assert_eq!(projects[0]["qty"], 3, "同工程两行位号合并：C1,C2 + R1 = 3");
     assert_eq!(projects[1]["project_id"], proj2);
     assert_eq!(projects[1]["project_name"], "工程二");
     assert_eq!(projects[1]["qty"], 5);
@@ -2519,7 +2556,8 @@ async fn csv_export() {
     assert_eq!(r1[0], "2");
     assert_eq!(r1[1], "电容");
     assert_eq!(r1[2], "C1,C2");
-    assert_eq!(r1[3], "3");
+    // 0.3.0：数量由位号数决定（C1,C2 = 2；手填 qty=3 被忽略）
+    assert_eq!(r1[3], "2");
     assert_eq!(r1[4], "10uF");
     assert_eq!(r1[5], "0805");
     assert_eq!(r1[6], "CL21");

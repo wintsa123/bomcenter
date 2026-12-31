@@ -7,6 +7,7 @@ const { Dragger } = Upload;
 
 export interface ImportUploadStepProps {
   /** 变化时重建 Dragger，清空其内部文件列表。 */
+  library: boolean;
   uploadKey: number;
   uploading: boolean;
   error: string | null;
@@ -16,6 +17,7 @@ export interface ImportUploadStepProps {
 }
 
 export default function ImportUploadStep({
+  library,
   uploadKey,
   uploading,
   error,
@@ -41,17 +43,17 @@ export default function ImportUploadStep({
             <li>
               CSV / Excel（.csv、.xlsx、.xls、.xlsb、.ods）：自动识别表头，下一步可手动调整字段映射。
             </li>
-            <li>
+            {!library && <li>
               嘉立创专业版工程（.epro2、.epro、.eprj3 以及 .zip 压缩包）与 .esch、.esch2：直接解析为分组后的 BOM
               行；旧版 .eprj2 请先在嘉立创 EDA 中导出为 .epro2。
-            </li>
+            </li>}
             <li>单个文件不超过 {formatBytes(MAX_IMPORT_BYTES)}；表头行、工作表可在下一步切换。</li>
           </ul>
         }
       />
       <Dragger
         key={uploadKey}
-        accept={ACCEPT_IMPORT_FILES}
+        accept={library ? '.csv,.xlsx,.xls,.xlsb,.ods' : ACCEPT_IMPORT_FILES}
         multiple={false}
         maxCount={1}
         disabled={uploading}
@@ -66,8 +68,11 @@ export default function ImportUploadStep({
           {uploading ? '正在解析文件，请稍候…' : '点击选择文件，或将文件拖拽到此处'}
         </p>
         <p className="ant-upload-hint">
-          CSV / Excel 表头自动识别，可手动映射；嘉立创专业版导出的 .epro2 等直接解析；旧版 .eprj2
-          请导出为 .epro2
+          {library ? '仅登记手头实物，不创建工程。' : <>CSV / Excel 表头自动识别，可手动映射；<br />
+          支持嘉立创工程包（.epro2 / .epro / .eprj3）、KiCad（.kicad_pcb / .kicad_sch /
+          .zip）、Eagle（.sch / .brd / .zip）、Altium（.SchDoc / .PcbDoc / .zip）；<br />
+          其余 EDA 格式（OrCAD / PADS / DipTrace / CADSTAR / LTspice / EasyEDA 等）在服务器配置
+          kicad-cli 时可自动转换，否则请先导出 BOM（CSV/Excel）导入</> }
         </p>
       </Dragger>
       {uploading && (

@@ -250,18 +250,6 @@
   overflow-wrap: anywhere;
 }
 
-.import-draft-option {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 10px;
-  min-width: 0;
-}
-.import-draft-option .ant-checkbox-wrapper {
-  color: #0f172a;
-  font-size: 13px;
-}
-
 .import-project-settings {
   margin-top: 4px;
   margin-bottom: 16px;

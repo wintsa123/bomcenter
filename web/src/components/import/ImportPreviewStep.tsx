@@ -12,7 +12,7 @@ import ImportProjectSettings from './ImportProjectSettings';
 import type { ImportProjectSettingsProps } from './ImportProjectSettings';
 import { ImportJlcItemsTable, ImportTablePreview } from './ImportPreviewTables';
 import ImportWarnings from './ImportWarnings';
-import { isTablePreview } from './importFormat';
+import { detectedFormatLabel, isTablePreview } from './importFormat';
 
 export interface ImportPreviewFormProps {
   sheet: string | null;
@@ -32,6 +32,7 @@ export interface ImportPreviewFormProps {
 }
 
 export interface ImportPreviewStepProps {
+  library: boolean;
   preview: PreviewResponse;
   form: ImportPreviewFormProps;
   project: Omit<ImportProjectSettingsProps, 'disabled'>;
@@ -44,6 +45,7 @@ export interface ImportPreviewStepProps {
 
 /** 第二步：预览与确认（统计、提示、映射/属性列、预览表格、工程设置）。 */
 export default function ImportPreviewStep({
+  library,
   preview,
   form,
   project,
@@ -64,8 +66,13 @@ export default function ImportPreviewStep({
     <div className="import-preview-step">
       <div className="import-preview-head">
         <Space size={12} wrap>
-          <Tag color={isTable ? 'blue' : 'purple'}>{isTable ? '表格 BOM' : '嘉立创工程'}</Tag>
-          <span>识别格式：{preview.detected_format || '未知'}</span>
+          <Tag color={isTable ? 'blue' : 'purple'}>{isTable ? '表格 BOM' : '工程 / EDA 文件'}</Tag>
+          <span>识别格式：{preview.detected_format ? detectedFormatLabel(preview.detected_format) : '未知'}</span>
+          {preview.has_board_model && (
+            <Tag color="green" title="导入后可在工程详情页查看 PCB 3D 预览">
+              可查看 3D
+            </Tag>
+          )}
           <span>原始文件：{preview.original_name || '—'}</span>
         </Space>
         {form.refreshing && (
@@ -232,7 +239,10 @@ export default function ImportPreviewStep({
         </>
       )}
 
-      <ImportProjectSettings {...project} disabled={submitting} />
+      {library ? (
+        <Alert type={project.submitError ? 'error' : 'info'} showIcon
+          message={project.submitError || '请确认清单数量与手头实物一致。相同物料合并计数，已入库物料跳过，不创建工程。'} />
+      ) : <ImportProjectSettings {...project} disabled={submitting} />}
 
       <div className="import-footer">
         <Button onClick={onBack} disabled={submitting}>
@@ -248,7 +258,7 @@ export default function ImportPreviewStep({
             disabled={submitting || submitBlockedReason !== null}
             onClick={onSubmit}
           >
-            开始导入
+            {library ? '确认入库' : '开始导入'}
           </Button>
         </div>
       </div>

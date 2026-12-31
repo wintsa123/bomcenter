@@ -10,8 +10,10 @@ use crate::repo::parts::{PartListQuery, PartSort, StockFilter};
 use crate::repo::query::{parse_flag, parse_json, parse_path_id, parse_query, split_multi};
 use crate::state::AppState;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, RawQuery, State};
-use axum::http::StatusCode;
+use axum::extract::{Multipart, Path, RawQuery, State};
+use axum::http::header;
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 
@@ -24,6 +26,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/parts/{id}/stock", put(update_stock))
         .route("/parts/{id}/stock-movements", get(stock_movements))
+        .route(
+            "/parts/{id}/image",
+            get(get_part_image).put(upload_part_image).delete(delete_part_image),
+        )
 }
 
 /// 把查询串解析为 PartListQuery（校验整数、排序白名单与分页范围）。
@@ -61,7 +67,12 @@ fn parse_list_query(pairs: &[(String, String)]) -> Result<PartListQuery, AppErro
             "stock" => {
                 let t = value.trim().to_ascii_lowercase();
                 match t.as_str() {
-                    "" | "all" => out.stock = None,
+                    // 显式 stock=all：不按库存状态过滤，并包含可用量 <= 0 的物料
+                    "all" => {
+                        out.stock = None;
+                        out.include_unavailable = true;
+                    }
+                    "" => out.stock = None,
                     "in" => out.stock = Some(StockFilter::In),
                     "low" => out.stock = Some(StockFilter::Low),
                     "out" => out.stock = Some(StockFilter::Out),
@@ -82,6 +93,7 @@ fn parse_list_query(pairs: &[(String, String)]) -> Result<PartListQuery, AppErro
                     out.stock = Some(StockFilter::In);
                 }
             }
+            "include_unavailable" => out.include_unavailable = parse_flag(value),
             "attr" => {
                 let t = value.trim();
                 if !t.is_empty() {
@@ -243,4 +255,82 @@ async fn stock_movements(
     }
     let resp = repo::stock::list_movements(&state.db, id, limit).await?;
     Ok(Json(resp))
+}
+
+/// GET /api/parts/{id}/image：返回物料图片（缓存 + 按需从 LCSC/JLCPCB 抓取）。
+async fn get_part_image(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    let id = parse_path_id(&id, "物料")?;
+    let image =
+        repo::images::get_or_fetch(&state.http, state.cfg.image_fetch, &state.db, id).await?;
+    match image {
+        Some(img) => {
+            let mut resp = (StatusCode::OK, img.data).into_response();
+            let headers = resp.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(&img.mime)
+                    .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+            );
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=3600"),
+            );
+            headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            Ok(resp)
+        }
+        None => Err(AppError::not_found_code("IMAGE_NOT_FOUND", "该物料暂无图片")),
+    }
+}
+
+/// PUT /api/parts/{id}/image：上传图片（multipart 字段 file，PNG/JPEG/WebP，<=2MB）。
+async fn upload_part_image(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<Part>, AppError> {
+    let id = parse_path_id(&id, "物料")?;
+    let mut data: Option<Vec<u8>> = None;
+    let mut content_type = String::new();
+    while let Some(mut field) = multipart.next_field().await.map_err(|e| {
+        AppError::bad_request("INVALID_REQUEST", format!("无法解析 multipart 请求：{e}"))
+    })? {
+        if field.name() == Some("file") {
+            if let Some(ct) = field.content_type() {
+                content_type = ct.to_string();
+            }
+            let mut buf: Vec<u8> = Vec::new();
+            while let Some(chunk) = field.chunk().await.map_err(|e| {
+                AppError::bad_request("INVALID_REQUEST", format!("读取上传图片失败：{e}"))
+            })? {
+                if buf.len().saturating_add(chunk.len()) > 2 * 1024 * 1024 {
+                    return Err(AppError::bad_request(
+                        "INVALID_IMAGE",
+                        "图片大小不能超过 2MB",
+                    ));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            data = Some(buf);
+        } else {
+            let _ = field.bytes().await;
+        }
+    }
+    let bytes = data.ok_or_else(|| {
+        AppError::bad_request("INVALID_IMAGE", "缺少图片文件字段 file")
+    })?;
+    let part = repo::images::save_uploaded(&state.db, id, &content_type, &bytes).await?;
+    Ok(Json(part))
+}
+
+/// DELETE /api/parts/{id}/image：清除图片缓存（下次 GET 重新抓取）。
+async fn delete_part_image(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let id = parse_path_id(&id, "物料")?;
+    repo::images::clear(&state.db, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

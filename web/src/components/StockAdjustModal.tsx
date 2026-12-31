@@ -3,19 +3,13 @@ import { Alert, App, Button, Input, InputNumber, Modal, Segmented } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiPut, errorMessage } from '../api/client';
 import type { Part, StockUpdateRequest } from '../api/types';
-import {
-  formatCount,
-  partDisplayName,
-  stockBadgeText,
-  stockStatus,
-  stockStatusLabel,
-} from './partUtils';
+import { formatCount, partDisplayName, stockStatus } from './partUtils';
 // 卡片 / 抽屉 / 库存弹窗共用一套 parts.css（Vite 会把 CSS 打进全局样式表）。
 import '../pages/parts/parts.css';
 
 export interface StockAdjustModalProps {
   open: boolean;
-  /** 要调整库存的物料（现有 / 已占用 / 可用取自该对象）。 */
+  /** 要调整库存的物料（现有库存取自该对象）。 */
   part: Part | null;
   onCancel: () => void;
   /** 调整成功后回调，便于父组件同步本地持有的物料对象。 */
@@ -75,9 +69,7 @@ export default function StockAdjustModal({ open, part, onCancel, onUpdated }: St
       queryClient.invalidateQueries({ queryKey: ['projects'] });
       queryClient.invalidateQueries({ queryKey: ['project'] });
       queryClient.invalidateQueries({ queryKey: ['stock-movements', updated.id] });
-      message.success(
-        `库存已更新：现有 ${formatCount(updated.stock_qty)}，可用 ${formatCount(updated.available_qty)}`,
-      );
+      message.success(`库存已更新：现有 ${formatCount(updated.stock_qty)}`);
       onUpdated?.(updated);
       onCancel();
     },
@@ -87,15 +79,13 @@ export default function StockAdjustModal({ open, part, onCancel, onUpdated }: St
   });
 
   const currentStock = part?.stock_qty ?? 0;
-  const reserved = part?.reserved_qty ?? 0;
 
   const previewStock = useMemo(() => {
     if (mode === 'set') return qtyValue ?? currentStock;
     return currentStock + (deltaValue ?? 0);
   }, [mode, qtyValue, deltaValue, currentStock]);
 
-  const previewAvailable = previewStock - reserved;
-  const previewStatus = stockStatus({ stock_qty: previewStock, available_qty: previewAvailable });
+  const previewStatus = stockStatus({ stock_qty: previewStock });
   const currentStatus = part ? stockStatus(part) : 'ok';
 
   const applyQuickDelta = (amount: number) => {
@@ -152,21 +142,9 @@ export default function StockAdjustModal({ open, part, onCancel, onUpdated }: St
       {part ? (
         <div className="stock-adjust">
           <div className="stock-adjust-current">
-            <div className="stock-adjust-cell">
-              <span className="stock-adjust-cell-label">现有</span>
-              <span className="stock-adjust-cell-value">{formatCount(currentStock)}</span>
-            </div>
-            <div className="stock-adjust-cell">
-              <span className="stock-adjust-cell-label">已占用</span>
-              <span className="stock-adjust-cell-value">{formatCount(reserved)}</span>
-            </div>
             <div className={`stock-adjust-cell stock-tone-${currentStatus}`}>
-              <span className="stock-adjust-cell-label">可用</span>
-              <span className="stock-adjust-cell-value">{formatCount(part.available_qty)}</span>
-            </div>
-            <div className="stock-adjust-status">
-              <span className={`stock-badge stock-badge-${currentStatus}`}>{stockBadgeText(part)}</span>
-              <span className="muted stock-adjust-status-note">{stockStatusLabel(currentStatus)}</span>
+              <span className="stock-adjust-cell-label">现有库存</span>
+              <span className="stock-adjust-cell-value">{formatCount(currentStock)}</span>
             </div>
           </div>
 
@@ -179,9 +157,6 @@ export default function StockAdjustModal({ open, part, onCancel, onUpdated }: St
                 setFormError(null);
               }}
             />
-            <span className="muted stock-adjust-mode-hint">
-              可用量 = 现有 − 已占用（已占用来自未扣减工程的 BOM 用量）
-            </span>
           </div>
 
           {mode === 'set' ? (
@@ -247,10 +222,7 @@ export default function StockAdjustModal({ open, part, onCancel, onUpdated }: St
           <div className={`stock-adjust-preview stock-tone-${previewStatus}`}>
             <span className="stock-adjust-preview-label">调整后</span>
             <span className="stock-adjust-preview-item">
-              现有 <b>{formatCount(previewStock)}</b>
-            </span>
-            <span className="stock-adjust-preview-item stock-adjust-preview-available">
-              可用 <b>{formatCount(previewAvailable)}</b>
+              现有库存 <b>{formatCount(previewStock)}</b>
             </span>
             {mode === 'delta' && (deltaValue ?? 0) !== 0 && (
               <span className="stock-adjust-preview-item">

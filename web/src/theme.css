@@ -295,7 +295,7 @@ body {
   }
 }
 
-/* 窄屏（手机）：顶栏换成两行——品牌 + 导入按钮一行，导航菜单独占一行，避免导航被挤没。 */
+/* 窄屏（手机）：顶栏换成两行——品牌一行，导航菜单独占一行，避免导航被挤没。 */
 @media (max-width: 720px) {
   .app-header {
     height: auto;
@@ -311,8 +311,5 @@ body {
     order: 3;
     flex: 1 1 100%;
     width: 100%;
-  }
-  .app-header > .ant-btn {
-    margin-left: auto;
   }
 }

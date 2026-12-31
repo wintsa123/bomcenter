@@ -18,7 +18,7 @@ use crate::import::table::{self, analyze_table, merge_notes};
 use crate::import::warning;
 use crate::state::AppState;
 use crate::util::now_iso;
-use sqlx::{Sqlite, Transaction};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const MAX_COMMIT_WARNINGS_PER_CODE: usize = 20;
@@ -283,12 +283,24 @@ async fn find_or_create_part(
         &row.supplier_part,
         category_id,
     );
-    let existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
+    let mut existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
         "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE dedupe_key = ?",
     )
     .bind(&dedupe_key)
     .fetch_optional(&mut **tx)
     .await?;
+    // 导入匹配：精确去重键未命中时，按立创料号 / MPN+封装 / 数值+封装+厂家 / 数值+封装
+    // 回退匹配已有物料（优先已入库物料），避免同一颗料因品牌/分类/缺字段被重复创建。
+    if existing.is_none() {
+        if let Some(matched_id) = find_fallback_match(&mut **tx, row).await? {
+            existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
+                "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE id = ?",
+            )
+            .bind(matched_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+        }
+    }
 
     if let Some(values) = existing {
         let part_id = values.0;
@@ -339,7 +351,7 @@ async fn find_or_create_part(
 
     let now = now_iso();
     let result = sqlx::query(
-        "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url, created_at, updated_at, in_library) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
     )
     .bind(&dedupe_key)
     .bind(category_id)
@@ -369,6 +381,78 @@ async fn find_or_create_part(
         .await?;
     }
     Ok(part_id)
+}
+
+/// 回退匹配已有物料：按以下顺序查找，命中第一个非空规则即返回（优先已入库物料）。
+/// 1. 立创料号（归一化后忽略大小写）
+/// 2. MPN + 封装
+/// 3. 数值 + 封装 + 厂家
+/// 4. 数值 + 封装
+async fn find_fallback_match(
+    conn: &mut SqliteConnection,
+    row: &PreviewRow,
+) -> Result<Option<i64>, AppError> {
+    async fn first_id(
+        conn: &mut SqliteConnection,
+        sql: &str,
+        binds: &[&str],
+    ) -> Result<Option<i64>, AppError> {
+        let mut q = sqlx::query_scalar::<_, i64>(sql);
+        for b in binds {
+            q = q.bind(*b);
+        }
+        Ok(q.fetch_optional(&mut *conn).await?)
+    }
+    let supplier_part = row.supplier_part.trim();
+    if !supplier_part.is_empty() {
+        let found = first_id(
+            conn,
+            "SELECT id FROM parts WHERE supplier_part <> '' AND lower(trim(supplier_part)) = lower(?) ORDER BY in_library DESC, id ASC LIMIT 1",
+            &[supplier_part],
+        )
+        .await?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    let mpn = row.mpn.trim();
+    let package = row.package.trim();
+    if !mpn.is_empty() && !package.is_empty() {
+        let found = first_id(
+            conn,
+            "SELECT id FROM parts WHERE lower(trim(mpn)) = lower(?) AND lower(trim(package)) = lower(?) ORDER BY in_library DESC, id ASC LIMIT 1",
+            &[mpn, package],
+        )
+        .await?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    let value = row.value.trim();
+    if !value.is_empty() && !package.is_empty() && value != UNNAMED_PART_VALUE {
+        let manufacturer = row.manufacturer.trim();
+        if !manufacturer.is_empty() {
+            let found = first_id(
+                conn,
+                "SELECT id FROM parts WHERE lower(trim(value)) = lower(?) AND lower(trim(package)) = lower(?) AND lower(trim(manufacturer)) = lower(?) ORDER BY in_library DESC, id ASC LIMIT 1",
+                &[value, package, manufacturer],
+            )
+            .await?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        let found = first_id(
+            conn,
+            "SELECT id FROM parts WHERE lower(trim(value)) = lower(?) AND lower(trim(package)) = lower(?) AND in_library = 1 ORDER BY stock_qty DESC, id ASC LIMIT 1",
+            &[value, package],
+        )
+        .await?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------------
@@ -419,12 +503,6 @@ async fn setup_project(
             if name.is_empty() || name.chars().count() > staging::MAX_PROJECT_NAME_LEN {
                 return Err(invalid_project_name());
             }
-            // 「导入为草稿」：仅新建模式生效；草稿工程不占用库存。
-            let status = if req.as_draft.unwrap_or(false) {
-                "draft"
-            } else {
-                "active"
-            };
             // projects.name 列带 COLLATE NOCASE，按列排序规则做不区分大小写的同名检查。
             if let Some(existing_id) =
                 sqlx::query_scalar::<_, i64>("SELECT id FROM projects WHERE name = ?")
@@ -445,7 +523,7 @@ async fn setup_project(
             .bind(description)
             .bind(source_type)
             .bind(source_file)
-            .bind(status)
+            .bind("active")
             .bind(&now)
             .bind(&now)
             .execute(&mut **tx)
@@ -674,99 +752,7 @@ pub async fn commit_import(
     let (project_id, project_name, lines_removed) =
         setup_project(&mut tx, &req, &source_type, &source_file).await?;
 
-    let mut counters = Counters::default();
-    let mut commit_warnings = CommitWarnings::default();
-    let mut lines: Vec<MergedLine> = Vec::new();
-    let mut line_index: HashMap<i64, usize> = HashMap::new();
-
-    for raw_row in &input_rows {
-        let row = prepare_row(raw_row)?;
-
-        // 分类：行内 category（内置分类名）→ 缺失时按位号/文本推断 → 兜底默认分类。
-        let category_name = if row.category.is_empty() {
-            category::infer_category(
-                None,
-                &[],
-                &row.designators,
-                &format!("{} {}", row.value, row.description),
-            )
-            .to_string()
-        } else {
-            row.category.clone()
-        };
-        let category_name = if category_name.is_empty() {
-            category::DEFAULT_CATEGORY.to_string()
-        } else {
-            category_name
-        };
-        let category_id = ensure_category(&mut tx, &category_name).await?;
-
-        // 属性定义与数值（未知属性按首个样本值推断类型/单位）。
-        let attr_rows = prepare_attrs(&mut tx, &row.attributes).await?;
-
-        // 物料 find_or_create。
-        let part_id = find_or_create_part(
-            &mut tx,
-            &row,
-            category_id,
-            &attr_rows,
-            &mut counters,
-            &mut commit_warnings,
-        )
-        .await?;
-
-        // 内存中按 part_id 合并本次导入的行。
-        let mut designator_list = designator::parse_designators(&row.designators);
-        designator_list.sort_by(|a, b| designator::natural_cmp(a, b));
-        designator_list.dedup();
-        match line_index.get(&part_id) {
-            Some(&index) => {
-                let line = &mut lines[index];
-                line.designators.extend(designator_list);
-                line.designators
-                    .sort_by(|a, b| designator::natural_cmp(a, b));
-                line.designators.dedup();
-                line.qty += row.qty;
-                line.note = merge_notes(&line.note, &row.note);
-                if line.assembly.is_empty() {
-                    line.assembly = row.assembly.clone();
-                } else if !row.assembly.is_empty() && row.assembly != line.assembly {
-                    commit_warnings.push(
-                        "LINE_FIELD_CONFLICT",
-                        format!(
-                            "第 {} 行：同一物料的装配状态“{}”与先前行“{}”不一致，保留先出现的值",
-                            row.row, row.assembly, line.assembly
-                        ),
-                    );
-                }
-                if line.confirm_status.is_empty() {
-                    line.confirm_status = row.confirm_status.clone();
-                } else if !row.confirm_status.is_empty()
-                    && row.confirm_status != line.confirm_status
-                {
-                    commit_warnings.push(
-                        "LINE_FIELD_CONFLICT",
-                        format!(
-                            "第 {} 行：同一物料的确认状态“{}”与先前行“{}”不一致，保留先出现的值",
-                            row.row, row.confirm_status, line.confirm_status
-                        ),
-                    );
-                }
-            }
-            None => {
-                line_index.insert(part_id, lines.len());
-                lines.push(MergedLine {
-                    part_id,
-                    designators: designator_list,
-                    qty: row.qty,
-                    note: row.note.clone(),
-                    assembly: row.assembly.clone(),
-                    confirm_status: row.confirm_status.clone(),
-                    row_no: row.row,
-                });
-            }
-        }
-    }
+    let (lines, mut counters, mut commit_warnings) = merge_parts(&mut tx, &input_rows).await?;
 
     write_bom_lines(
         &mut tx,
@@ -778,6 +764,28 @@ pub async fn commit_import(
         &mut commit_warnings,
     )
     .await?;
+
+    // PCB 3D 模型：create/replace 采用本次解析结果（BOM 文件没有 PCB 数据时清空旧模型）；
+    // merge 仅在本次带 PCB 模型时更新，避免用纯 BOM 合并覆盖已有 3D 数据。
+    let board_model_json: Option<String> = staged.board_model.as_ref().map(|v| v.to_string());
+    match req.mode {
+        ImportMode::Create | ImportMode::Replace => {
+            sqlx::query("UPDATE projects SET board_model = ? WHERE id = ?")
+                .bind(&board_model_json)
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        ImportMode::Merge => {
+            if let Some(json) = &board_model_json {
+                sqlx::query("UPDATE projects SET board_model = ? WHERE id = ?")
+                    .bind(json)
+                    .bind(project_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+    }
 
     // 工程图片资产：replace 先清空旧资产；create 写入；merge 同 doc_uuid 替换、否则追加。
     let assets_saved: i64 = if staged.assets.is_empty() {
@@ -849,4 +857,150 @@ pub async fn commit_import(
         assets_saved,
         warnings,
     })
+}
+
+async fn merge_parts(
+    tx: &mut Transaction<'_, Sqlite>,
+    input_rows: &[PreviewRow],
+) -> Result<(Vec<MergedLine>, Counters, CommitWarnings), AppError> {
+    let mut counters = Counters::default();
+    let mut commit_warnings = CommitWarnings::default();
+    let mut lines: Vec<MergedLine> = Vec::new();
+    let mut line_index: HashMap<i64, usize> = HashMap::new();
+
+    for raw_row in input_rows {
+        let row = prepare_row(raw_row)?;
+
+        // 分类：行内 category（内置分类名）→ 缺失时按位号/文本推断 → 兜底默认分类。
+        let category_name = if row.category.is_empty() {
+            category::infer_category(
+                None,
+                &[],
+                &row.designators,
+                &format!("{} {}", row.value, row.description),
+            )
+            .to_string()
+        } else {
+            row.category.clone()
+        };
+        let category_name = if category_name.is_empty() {
+            category::DEFAULT_CATEGORY.to_string()
+        } else {
+            category_name
+        };
+        let category_id = ensure_category(tx, &category_name).await?;
+
+        // 属性定义与数值（未知属性按首个样本值推断类型/单位）。
+        let attr_rows = prepare_attrs(tx, &row.attributes).await?;
+
+        // 物料 find_or_create。
+        let part_id = find_or_create_part(
+            tx,
+            &row,
+            category_id,
+            &attr_rows,
+            &mut counters,
+            &mut commit_warnings,
+        )
+        .await?;
+
+        // 内存中按 part_id 合并本次导入的行。
+        let mut designator_list = designator::parse_designators(&row.designators);
+        designator_list.sort_by(|a, b| designator::natural_cmp(a, b));
+        designator_list.dedup();
+        match line_index.get(&part_id) {
+            Some(&index) => {
+                let line = &mut lines[index];
+                line.designators.extend(designator_list);
+                line.designators
+                    .sort_by(|a, b| designator::natural_cmp(a, b));
+                line.designators.dedup();
+                line.qty += row.qty;
+                line.note = merge_notes(&line.note, &row.note);
+                if line.assembly.is_empty() {
+                    line.assembly = row.assembly.clone();
+                } else if !row.assembly.is_empty() && row.assembly != line.assembly {
+                    commit_warnings.push(
+                        "LINE_FIELD_CONFLICT",
+                        format!(
+                            "第 {} 行：同一物料的装配状态“{}”与先前行“{}”不一致，保留先出现的值",
+                            row.row, row.assembly, line.assembly
+                        ),
+                    );
+                }
+                if line.confirm_status.is_empty() {
+                    line.confirm_status = row.confirm_status.clone();
+                } else if !row.confirm_status.is_empty()
+                    && row.confirm_status != line.confirm_status
+                {
+                    commit_warnings.push(
+                        "LINE_FIELD_CONFLICT",
+                        format!(
+                            "第 {} 行：同一物料的确认状态“{}”与先前行“{}”不一致，保留先出现的值",
+                            row.row, row.confirm_status, line.confirm_status
+                        ),
+                    );
+                }
+            }
+            None => {
+                line_index.insert(part_id, lines.len());
+                lines.push(MergedLine {
+                    part_id,
+                    designators: designator_list,
+                    qty: row.qty,
+                    note: row.note.clone(),
+                    assembly: row.assembly.clone(),
+                    confirm_status: row.confirm_status.clone(),
+                    row_no: row.row,
+                });
+            }
+        }
+    }
+
+    Ok((lines, counters, commit_warnings))
+}
+
+#[derive(serde::Serialize)]
+pub struct LibraryResult {
+    added: usize,
+    skipped: usize,
+    total_qty: i64,
+    warnings: Vec<ImportWarning>,
+}
+
+pub async fn import_library(
+    state: &AppState,
+    req: crate::api_types::PreviewJsonRequest,
+) -> Result<LibraryResult, AppError> {
+    let staged = staging::load_staged(&state.cfg, &req.token)?;
+    let table = staged.table.as_ref().filter(|_| staged.kind == KIND_TABLE)
+        .ok_or_else(|| AppError::bad_request("INVALID_TABLE", "请上传 BOM 表格"))?;
+    let analyzed = analyze_table(
+        table, req.sheet.as_deref(), req.header_row, req.mapping.as_ref(),
+        req.attribute_columns.as_deref(),
+    )?;
+    if analyzed.warnings.iter().any(|w| matches!(w.code.as_str(), "QTY_INVALID" | "QTY_MISSING")) {
+        return Err(AppError::bad_request("INVALID_QTY", "请修正清单中无效或缺失的数量后再入库"));
+    }
+    if analyzed.rows.is_empty() {
+        return Err(AppError::bad_request("NO_VALID_ROWS", "没有可入库的物料"));
+    }
+    let mut tx = state.db.begin().await?;
+    let (lines, _, warnings) = merge_parts(&mut tx, &analyzed.rows).await?;
+    let batch = uuid::Uuid::new_v4().to_string();
+    let mut result = LibraryResult { added: 0, skipped: 0, total_qty: 0, warnings: analyzed.warnings };
+    result.warnings.extend(warnings.warnings);
+    for line in lines {
+        if crate::repo::projects::stock_library_part(
+            &mut tx, &batch, None, line.part_id, line.qty,
+        ).await? {
+            result.added += 1;
+            result.total_qty += line.qty;
+        } else {
+            result.skipped += 1;
+        }
+    }
+    tx.commit().await?;
+    staging::remove_staged(&state.cfg, &req.token);
+    Ok(result)
 }

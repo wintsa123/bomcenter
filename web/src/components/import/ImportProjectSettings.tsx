@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Input, Radio, Select, Space } from 'antd';
+import { Alert, Button, Input, Radio, Select, Space } from 'antd';
 import type { ImportMode, ProjectSummary } from '../../api/types';
 import { findProjectByName } from './importFormat';
 
@@ -15,9 +15,6 @@ export interface ImportProjectSettingsProps {
   onRetryProjects: () => void;
   targetProjectId: number | null;
   onTargetProjectIdChange: (id: number | null) => void;
-  /** 仅新建模式：是否以草稿工程导入（不占用库存，可稍后转为正式）。 */
-  asDraft: boolean;
-  onAsDraftChange: (value: boolean) => void;
   existingProjectId: number | null;
   onUseExistingProject: (mode: 'replace' | 'merge') => void;
   submitError: string | null;
@@ -31,7 +28,7 @@ function modeHint(mode: ImportMode): string {
   if (mode === 'merge') {
     return '合并：按物料合并位号与数量，相同物料累加数量并合并位号';
   }
-  return '新建：创建一个新工程并导入 BOM';
+  return '仅导入工程，物料需另行确认入库';
 }
 
 /**
@@ -51,8 +48,6 @@ export default function ImportProjectSettings({
   onRetryProjects,
   targetProjectId,
   onTargetProjectIdChange,
-  asDraft,
-  onAsDraftChange,
   existingProjectId,
   onUseExistingProject,
   submitError,
@@ -75,7 +70,7 @@ export default function ImportProjectSettings({
           buttonStyle="solid"
           disabled={disabled}
         >
-          <Radio.Button value="create">新建工程</Radio.Button>
+          <Radio.Button value="create">导入为新工程</Radio.Button>
           <Radio.Button value="replace">覆盖已有工程</Radio.Button>
           <Radio.Button value="merge">合并追加</Radio.Button>
         </Radio.Group>
@@ -110,18 +105,6 @@ export default function ImportProjectSettings({
                 placeholder="可选：填写工程描述"
                 disabled={disabled}
               />
-            </div>
-          </div>
-          <div className="import-draft-option">
-            <Checkbox
-              checked={asDraft}
-              onChange={(event) => onAsDraftChange(event.target.checked)}
-              disabled={disabled}
-            >
-              导入为草稿（不占用库存，可稍后转为正式）
-            </Checkbox>
-            <div className="import-hint">
-              草稿工程不计入库存占用，也不能装配扣减；在工程页可随时「转为正式」。
             </div>
           </div>
         </>
@@ -174,7 +157,7 @@ export default function ImportProjectSettings({
           type="warning"
           showIcon
           message="目前没有可选的已有工程"
-          description="请改用“新建工程”，或先创建一个工程后再使用覆盖/合并。"
+          description="请改用“导入为新工程”，或先创建一个工程后再使用覆盖/合并。"
         />
       )}
 

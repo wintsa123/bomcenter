@@ -3,6 +3,7 @@ import {
   Alert,
   App,
   Button,
+  Dropdown,
   Empty,
   Input,
   Pagination,
@@ -28,64 +29,37 @@ import {
   SwapOutlined,
 } from '@ant-design/icons';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
 import { ApiRequestError, apiDelete, apiGet, errorMessage } from '../../api/client';
-import type { FacetsResponse, Part, PartListResponse, Usage } from '../../api/types';
+import type { FacetsResponse, Part, PartListResponse } from '../../api/types';
 import AttributeFilter, { type AttrCondition } from '../../components/AttributeFilter';
 import { serializeAttrConditions } from '../../components/attrFilter';
 import PartDrawer from '../../components/PartDrawer';
 import PartFormModal from '../../components/PartFormModal';
+import PartThumb from '../../components/PartThumb';
 import StockAdjustModal from '../../components/StockAdjustModal';
 import { useAttributeDefsQuery, useCategoriesQuery } from '../../components/queries';
-import { useImportOpener } from '../../importContext';
+import ImportModal from '../../components/import/ImportModal';
+import ProjectLibraryImport from '../../components/ProjectLibraryImport';
 import {
   categoryTagColor,
-  displayAttrValue,
   formatCount,
   partDisplayName,
   projectNamesFromDetails,
-  splitAttributeChips,
-  stockBadgeText,
   stockStatus,
   stockStatusLabel,
-  usageDetailText,
+  type StockStatus,
 } from '../../components/partUtils';
 import './parts.css';
 
-type PartSort = 'updated_at' | 'available' | 'stock' | 'reserved' | 'value' | 'usage_count';
-type UsageFilter = 'all' | 'used' | 'unused';
-type StockFilter = 'all' | 'in' | 'low' | 'out' | 'over';
+type PartSort = 'updated_at' | 'stock' | 'value' | 'usage_count';
 
-const PART_SORTS: PartSort[] = [
-  'updated_at',
-  'available',
-  'stock',
-  'reserved',
-  'value',
-  'usage_count',
-];
+const PART_SORTS: PartSort[] = ['updated_at', 'stock', 'value', 'usage_count'];
 
 const SORT_OPTIONS: Array<{ value: PartSort; label: string }> = [
   { value: 'updated_at', label: '更新时间' },
-  { value: 'available', label: '可用量' },
   { value: 'stock', label: '现有库存' },
-  { value: 'reserved', label: '已占用' },
   { value: 'value', label: '数值 / 型号' },
   { value: 'usage_count', label: '使用工程数' },
-];
-
-const STOCK_FILTER_OPTIONS: Array<{ value: StockFilter; label: string }> = [
-  { value: 'all', label: '全部库存状态' },
-  { value: 'in', label: '有可用库存' },
-  { value: 'low', label: '低库存（可用 ≤ 0）' },
-  { value: 'out', label: '缺货（现有 = 0）' },
-  { value: 'over', label: '超占用（可用 < 0）' },
-];
-
-const USAGE_OPTIONS: Array<{ value: UsageFilter; label: string }> = [
-  { value: 'all', label: '全部使用状态' },
-  { value: 'used', label: '已使用' },
-  { value: 'unused', label: '未使用' },
 ];
 
 const PAGE_SIZES: number[] = [20, 40, 80];
@@ -99,137 +73,21 @@ function isPartSort(value: string): value is PartSort {
 // 卡片内的子组件
 // ---------------------------------------------------------------------------
 
-/** 库存徽章：可用 12 / 已占满 / 缺料 3 / 缺货。 */
+/** 库存状态徽章的短标签（完整说明放在 Tooltip 中）。 */
+const STOCK_BADGE_LABELS: Record<StockStatus, string> = {
+  ok: '有库存',
+  low: '有库存',
+  over: '有库存',
+  out: '缺货',
+};
+
+/** 库存状态徽章：颜色按状态，悬停显示完整说明。 */
 function StockBadge({ part }: { part: Part }) {
   const status = stockStatus(part);
   return (
     <Tooltip title={stockStatusLabel(status)}>
-      <span className={`stock-badge stock-badge-${status}`}>{stockBadgeText(part)}</span>
+      <span className={`stock-badge stock-badge-${status}`}>{STOCK_BADGE_LABELS[status]}</span>
     </Tooltip>
-  );
-}
-
-/** 参数行：label + 值（等宽字体，空值显示 —，料号可复制）。 */
-function PartParamRow({
-  label,
-  value,
-  mono = true,
-  copyable = false,
-}: {
-  label: string;
-  value: string | null | undefined;
-  mono?: boolean;
-  copyable?: boolean;
-}) {
-  const text = (value ?? '').trim();
-  return (
-    <div className="part-card-param">
-      <span className="part-card-param-label">{label}</span>
-      {text ? (
-        copyable ? (
-          <span
-            className="part-card-param-value part-card-param-copy"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <Typography.Text
-              code
-              copyable={{ text, tooltips: ['复制料号', '已复制'] }}
-              className="part-number"
-            >
-              {text}
-            </Typography.Text>
-          </span>
-        ) : (
-          <Tooltip title={text}>
-            <span className={`part-card-param-value${mono ? ' mono' : ''}`}>{text}</span>
-          </Tooltip>
-        )
-      ) : (
-        <span className="part-card-param-value is-empty">—</span>
-      )}
-    </div>
-  );
-}
-
-/** 属性 chips：前 5 个可见，其余折叠进 +N 的 Tooltip。 */
-function PartAttributeChips({ part, max }: { part: Part; max: number }) {
-  const { visible, hidden } = splitAttributeChips(part.attributes ?? [], max);
-  const all = [...visible, ...hidden];
-  if (visible.length === 0) return <div className="part-card-attrs is-empty muted">暂无属性</div>;
-  return (
-    <div className="part-card-attrs">
-      {visible.map((attr) => (
-        <Tooltip key={attr.key} title={`${attr.label}：${displayAttrValue(attr)}`}>
-          <span className="attr-chip part-card-attr-chip">
-            <b>{attr.label}</b>
-            <span>{displayAttrValue(attr)}</span>
-          </span>
-        </Tooltip>
-      ))}
-      {hidden.length > 0 && (
-        <Tooltip
-          title={
-            <div>
-              {all.map((attr) => (
-                <div key={attr.key}>
-                  {attr.label}：{displayAttrValue(attr)}
-                </div>
-              ))}
-            </div>
-          }
-        >
-          <span className="attr-chip attr-chip-more">+{hidden.length}</span>
-        </Tooltip>
-      )}
-    </div>
-  );
-}
-
-/** 工程 tag：可点击跳转工程详情；草稿工程虚线橙色标记，已扣减加「已扣减」标记。 */
-function UsageTag({ usage }: { usage: Usage }) {
-  const isDraft = usage.project_status === 'draft';
-  return (
-    <Tooltip title={usageDetailText(usage)}>
-      <Link
-        to={`/projects/${usage.project_id}`}
-        className={`usage-tag${isDraft ? ' is-draft' : ''}${usage.consumed ? ' is-consumed' : ''}`}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <span className="usage-tag-name">{usage.project_name}</span>
-        {isDraft && <span className="usage-tag-mark">草稿</span>}
-        {usage.consumed && <span className="usage-tag-mark usage-tag-mark-consumed">已扣减</span>}
-      </Link>
-    </Tooltip>
-  );
-}
-
-/** 工程 tags 区：最多展示 4 个，多出显示 +N（Tooltip 列全部）。 */
-function PartUsageTags({ usage }: { usage: Usage[] }) {
-  const list = usage ?? [];
-  if (list.length === 0) return <div className="part-card-usage-empty muted">未用于任何工程</div>;
-  const visible = list.slice(0, 4);
-  const rest = list.slice(4);
-  return (
-    <div className="part-card-usage-tags">
-      {visible.map((item) => (
-        <UsageTag key={item.project_id} usage={item} />
-      ))}
-      {rest.length > 0 && (
-        <Tooltip
-          title={
-            <div>
-              {list.map((item) => (
-                <div key={item.project_id}>
-                  {item.project_name}（{usageDetailText(item)}）
-                </div>
-              ))}
-            </div>
-          }
-        >
-          <span className="usage-chip usage-chip-more">+{rest.length}</span>
-        </Tooltip>
-      )}
-    </div>
   );
 }
 
@@ -241,23 +99,26 @@ interface PartCardProps {
   onDelete: (part: Part) => Promise<void> | void;
 }
 
-/** 物料卡片：分类 + 库存徽章 / 标题 / 参数 / 属性 / 库存三数 / 工程 tags / 操作。 */
+/** 物料卡片（紧凑版，参考立创商城）：图片 + 型号 + 厂家·封装 + 料号 + 库存 + 图标操作。 */
 function PartCard({ part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
   const status = stockStatus(part);
-  // 缺料红条（超占用）优先于缺货灰条
-  const flagClass =
-    part.available_qty < 0 ? 'is-flag-over' : part.stock_qty <= 0 ? 'is-flag-out' : '';
-  const availableClass =
-    status === 'ok'
-      ? 'is-ok'
-      : status === 'low'
-        ? 'is-low'
-        : status === 'over'
-          ? 'is-over'
-          : 'is-out';
+  // 缺货灰条：现有库存 <= 0
+  const flagClass = part.stock_qty <= 0 ? 'is-flag-out' : '';
+  const title = part.value || part.mpn || part.supplier_part || '（无型号）';
+  const metaLine = [part.manufacturer, part.package]
+    .map((item) => (item ?? '').trim())
+    .filter((item) => item !== '')
+    .join(' · ');
+  const codeLine = [
+    part.mpn ? `MPN ${part.mpn}` : '',
+    part.supplier_part ? `立创料号 ${part.supplier_part}` : '',
+  ]
+    .filter((item) => item !== '')
+    .join(' · ');
   return (
     <article className={`part-card${flagClass ? ` ${flagClass}` : ''}`} onClick={() => onOpen(part)}>
-      <header className="part-card-head">
+      <div className="part-card-thumb-wrap">
+        <PartThumb partId={part.id} alt={title} className="part-card-thumb" />
         <Tag
           color={categoryTagColor(part.category_name)}
           className="part-card-cat"
@@ -265,88 +126,76 @@ function PartCard({ part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
         >
           {part.category_name || '未分类'}
         </Tag>
-        <StockBadge part={part} />
-      </header>
-
-      <div className="part-card-title" title={part.value || undefined}>
-        {part.value || '（无型号）'}
-      </div>
-      {part.description ? (
-        <div className="part-card-desc" title={part.description}>
-          {part.description}
-        </div>
-      ) : null}
-
-      <div className="part-card-params">
-        <PartParamRow label="封装" value={part.package} />
-        <PartParamRow label="品牌" value={part.manufacturer} mono={false} />
-        <PartParamRow label="MPN" value={part.mpn} />
-        <PartParamRow label="立创料号" value={part.supplier_part} copyable />
       </div>
 
-      <PartAttributeChips part={part} max={5} />
+      <div className="part-card-body">
+        <div className="part-card-title" title={part.value || title}>
+          {title}
+        </div>
+        <div className="part-card-meta" title={metaLine || undefined}>
+          {metaLine || '—'}
+        </div>
+        {codeLine ? (
+          <div className="part-card-code" title={codeLine}>
+            {codeLine}
+          </div>
+        ) : null}
 
-      <div className="part-card-stock">
-        <div className="part-card-stock-cell">
-          <span className="part-card-stock-label">现有</span>
-          <span className="part-card-stock-value">{formatCount(part.stock_qty)}</span>
+        <div className="part-card-stockline">
+          <StockBadge part={part} />
+          <span className={`part-card-available is-${status}`} title={stockStatusLabel(status)}>
+            库存 {formatCount(part.stock_qty)}
+          </span>
         </div>
-        <div className="part-card-stock-cell">
-          <span className="part-card-stock-label">占用</span>
-          <span className="part-card-stock-value">{formatCount(part.reserved_qty)}</span>
-        </div>
-        <div className={`part-card-stock-cell ${availableClass}`}>
-          <span className="part-card-stock-label">可用</span>
-          <span className="part-card-stock-value">{formatCount(part.available_qty)}</span>
-        </div>
+
+        <footer className="part-card-actions" onClick={(event) => event.stopPropagation()}>
+          <Tooltip title="查看详情">
+            <Button
+              type="text"
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => onOpen(part)}
+              aria-label={`查看 ${partDisplayName(part)} 详情`}
+            />
+          </Tooltip>
+          <Tooltip title="编辑物料">
+            <Button
+              type="text"
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => onEdit(part)}
+              aria-label={`编辑 ${partDisplayName(part)}`}
+            />
+          </Tooltip>
+          <Tooltip title="调整库存">
+            <Button
+              type="text"
+              size="small"
+              icon={<SwapOutlined />}
+              onClick={() => onAdjust(part)}
+              aria-label={`调整 ${partDisplayName(part)} 库存`}
+            />
+          </Tooltip>
+          <Tooltip title="删除物料">
+            <Popconfirm
+              title="删除物料"
+              description={`确定删除「${partDisplayName(part)}」吗？被工程使用的物料需再次确认后强制删除。`}
+              okText="删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => onDelete(part)}
+            >
+              <Button
+                type="text"
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                aria-label={`删除 ${partDisplayName(part)}`}
+              />
+            </Popconfirm>
+          </Tooltip>
+        </footer>
       </div>
-
-      <div className="part-card-usage">
-        <div className="part-card-usage-title">用于工程</div>
-        <PartUsageTags usage={part.usage ?? []} />
-      </div>
-
-      <footer className="part-card-actions" onClick={(event) => event.stopPropagation()}>
-        <Tooltip title="查看详情">
-          <Button
-            type="text"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => onOpen(part)}
-            aria-label={`查看 ${partDisplayName(part)} 详情`}
-          />
-        </Tooltip>
-        <Tooltip title="编辑物料">
-          <Button
-            type="text"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => onEdit(part)}
-            aria-label={`编辑 ${partDisplayName(part)}`}
-          />
-        </Tooltip>
-        <Tooltip title="调整库存">
-          <Button
-            type="text"
-            size="small"
-            icon={<SwapOutlined />}
-            onClick={() => onAdjust(part)}
-            aria-label={`调整 ${partDisplayName(part)} 库存`}
-          />
-        </Tooltip>
-        <Tooltip title="删除物料">
-          <Popconfirm
-            title="删除物料"
-            description={`确定删除「${partDisplayName(part)}」吗？被工程使用的物料需再次确认后强制删除。`}
-            okText="删除"
-            cancelText="取消"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => onDelete(part)}
-          >
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除物料" />
-          </Popconfirm>
-        </Tooltip>
-      </footer>
     </article>
   );
 }
@@ -358,17 +207,15 @@ function PartCard({ part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
 export default function PartsPage() {
   const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
-  const { openImport } = useImportOpener();
+  const [source, setSource] = useState<string>();
 
   // ---- 筛选与分页状态 ----
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [searchText, setSearchText] = useState('');
   const [q, setQ] = useState('');
-  const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [manufacturers, setManufacturers] = useState<string[]>([]);
   const [packages, setPackages] = useState<string[]>([]);
   const [projectId, setProjectId] = useState<number | undefined>(undefined);
-  const [usage, setUsage] = useState<UsageFilter>('all');
   const [attrConds, setAttrConds] = useState<AttrCondition[]>([]);
   const [filterExpanded, setFilterExpanded] = useState(false);
   const [sort, setSort] = useState<PartSort>('updated_at');
@@ -404,12 +251,10 @@ export default function PartsPage() {
     () => ({
       q: q || undefined,
       category_id: categoryId != null ? String(categoryId) : undefined,
-      stock: stockFilter !== 'all' ? stockFilter : undefined,
       manufacturer: manufacturers.length ? manufacturers.join(',') : undefined,
       package: packages.length ? packages.join(',') : undefined,
       project_id: projectId,
-      used: usage === 'used' ? true : undefined,
-      unused: usage === 'unused' ? true : undefined,
+      include_unavailable: true,
       attr: serializeAttrConditions(attrConds),
       sort,
       order,
@@ -419,11 +264,9 @@ export default function PartsPage() {
     [
       q,
       categoryId,
-      stockFilter,
       manufacturers,
       packages,
       projectId,
-      usage,
       attrConds,
       sort,
       order,
@@ -594,11 +437,9 @@ export default function PartsPage() {
     setCategoryId(null);
     setSearchText('');
     setQ('');
-    setStockFilter('all');
     setManufacturers([]);
     setPackages([]);
     setProjectId(undefined);
-    setUsage('all');
     setAttrConds([]);
     setFilterExpanded(false);
     setPage(1);
@@ -612,11 +453,9 @@ export default function PartsPage() {
     q !== '' ||
     searchText.trim() !== '' ||
     categoryId != null ||
-    stockFilter !== 'all' ||
     manufacturers.length > 0 ||
     packages.length > 0 ||
     projectId != null ||
-    usage !== 'all' ||
     attrCount > 0;
   const activeCategoryName =
     categoryId != null ? sortedCategories.find((item) => item.id === categoryId)?.name : undefined;
@@ -629,42 +468,26 @@ export default function PartsPage() {
             物料库
           </Typography.Title>
           <div className="page-subtitle">
-            统一管理元器件物料、库存与关键属性；可用量 = 现有 − 已占用，工程占用自动汇总。
+            按手头实物登记库存，工程用量在装配扣减后才从库存中扣除。
           </div>
         </div>
         <Space wrap>
-          <Button icon={<CloudUploadOutlined />} onClick={() => openImport()}>
-            导入 BOM / 工程
-          </Button>
+          <Dropdown trigger={['click']} menu={{
+            items: [{ key: 'bom', label: 'BOM 清单' }, { key: 'project', label: '已有工程' }],
+            onClick: ({ key }) => setSource(key),
+          }}>
+            <Button icon={<CloudUploadOutlined />}>导入 BOM / 工程</Button>
+          </Dropdown>
+          {source === 'bom' && (
+            <ImportModal open library onClose={() => setSource(undefined)} onDone={() => setSource(undefined)} />
+          )}
+          {source === 'project' && (
+            <ProjectLibraryImport onClose={() => setSource(undefined)} />
+          )}
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreateForm}>
             新增物料
           </Button>
         </Space>
-      </div>
-
-      <div className="stat-grid">
-        <div className="stat-card">
-          <div className="stat-label">物料总数</div>
-          <div className="stat-value">{statValue(stats?.parts)}</div>
-          <div className="stat-sub">全部物料条目</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">库存充足</div>
-          <div className="stat-value">
-            {statValue(stats ? Math.max(0, stats.parts - stats.low_stock_parts) : undefined)}
-          </div>
-          <div className="stat-sub">总库存 {statValue(stats?.total_stock)} 件</div>
-        </div>
-        <div className={`stat-card${(stats?.low_stock_parts ?? 0) > 0 ? ' is-warn' : ''}`}>
-          <div className="stat-label">缺料预警</div>
-          <div className="stat-value">{statValue(stats?.low_stock_parts)}</div>
-          <div className="stat-sub">可用量 ≤ 0 的物料</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">工程数</div>
-          <div className="stat-value">{statValue(stats?.projects)}</div>
-          <div className="stat-sub">草稿 {statValue(stats?.draft_projects)}</div>
-        </div>
       </div>
 
       {facetsQuery.isError && (
@@ -733,16 +556,6 @@ export default function PartsPage() {
             />
           </div>
           <Select
-            value={stockFilter}
-            options={STOCK_FILTER_OPTIONS}
-            style={{ width: 168 }}
-            onChange={(value: StockFilter) => {
-              setStockFilter(value);
-              setPage(1);
-            }}
-            aria-label="库存状态"
-          />
-          <Select
             mode="multiple"
             allowClear
             showSearch
@@ -782,15 +595,6 @@ export default function PartsPage() {
             style={{ width: 170 }}
             onChange={(value: number | undefined) => {
               setProjectId(value ?? undefined);
-              setPage(1);
-            }}
-          />
-          <Select
-            value={usage}
-            options={USAGE_OPTIONS}
-            style={{ width: 126 }}
-            onChange={(value: UsageFilter) => {
-              setUsage(value);
               setPage(1);
             }}
           />
@@ -913,23 +717,7 @@ export default function PartsPage() {
               </Space>
             </Empty>
           ) : (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={
-                stats && stats.parts === 0
-                  ? '物料库还是空的，先新增物料或导入 BOM / 嘉立创工程吧'
-                  : '没有物料'
-              }
-            >
-              <Space wrap>
-                <Button type="primary" icon={<PlusOutlined />} onClick={openCreateForm}>
-                  新增物料
-                </Button>
-                <Button icon={<CloudUploadOutlined />} onClick={() => openImport()}>
-                  导入 BOM / 工程
-                </Button>
-              </Space>
-            </Empty>
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="物料库暂无物料" />
           )}
         </div>
       )}

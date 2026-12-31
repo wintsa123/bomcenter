@@ -1,18 +1,18 @@
 import { useState } from 'react';
-import { Alert, App, Button, Empty, Popconfirm, Space, Spin, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Empty, Popconfirm, Spin, Tag, Tooltip, Typography } from 'antd';
 import {
-  CheckCircleOutlined,
+  InboxOutlined,
   CloudUploadOutlined,
   DeleteOutlined,
   EditOutlined,
-  PlusOutlined,
   RightOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
-import { apiDelete, apiGet, apiPatch, errorMessage } from '../../api/client';
+import { apiDelete, apiGet, errorMessage } from '../../api/client';
 import type { ProjectSummary } from '../../api/types';
 import { useImportOpener } from '../../importContext';
+import ProjectLibraryImport from '../../components/ProjectLibraryImport';
 import ProjectFormModal from '../../components/ProjectFormModal';
 import {
   formatCount,
@@ -27,11 +27,9 @@ interface ProjectStatusBadge {
   color: string;
 }
 
-/** 工程状态标签：草稿 → 橙；已扣减 → 绿；其余（正式且未扣减）→ 蓝「待装配」。 */
 function projectStatusBadge(
-  project: Pick<ProjectSummary, 'status' | 'stock_consumed'>,
+  project: Pick<ProjectSummary, 'stock_consumed'>,
 ): ProjectStatusBadge {
-  if (project.status === 'draft') return { label: '草稿', color: 'orange' };
   if (project.stock_consumed) return { label: '已扣减', color: 'green' };
   return { label: '待装配', color: 'blue' };
 }
@@ -69,36 +67,13 @@ export default function ProjectsPage() {
     },
   });
 
-  // 草稿工程 → 正式工程：转为正式后该工程的 BOM 用量开始占用库存。
-  const activateMutation = useMutation<ProjectSummary, unknown, ProjectSummary>({
-    mutationFn: (project) =>
-      apiPatch<ProjectSummary>(`projects/${project.id}`, { status: 'active' }),
-    onSuccess: (_saved, project) => {
-      message.success(`工程「${project.name}」已转为正式`);
-      queryClient.invalidateQueries({ queryKey: ['projects'] });
-      queryClient.invalidateQueries({ queryKey: ['facets'] });
-      queryClient.invalidateQueries({ queryKey: ['parts'] });
-      queryClient.invalidateQueries({ queryKey: ['part'] });
-      queryClient.invalidateQueries({ queryKey: ['project', project.id] });
-    },
-    onError: (error) => {
-      message.error(errorMessage(error));
-    },
-  });
-
-  const openCreate = () => setFormState({ open: true, project: null });
+  const [libraryId, setLibraryId] = useState<number>();
   const openEdit = (project: ProjectSummary) => setFormState({ open: true, project });
   const closeForm = () => setFormState((prev) => ({ ...prev, open: false }));
 
-  const handleSaved = (saved: ProjectSummary) => {
-    const wasEdit = formState.project != null;
-    setFormState((prev) => ({ ...prev, open: false }));
-    if (wasEdit) {
-      message.success('工程信息已更新');
-      return;
-    }
-    message.success('工程已创建');
-    if (saved?.id != null) navigate(`/projects/${saved.id}`);
+  const handleSaved = () => {
+    closeForm();
+    message.success('工程信息已更新');
   };
 
   return (
@@ -106,21 +81,19 @@ export default function ProjectsPage() {
       <div className="page-head">
         <div>
           <Typography.Title level={3} className="page-title">
-            工程 BOM
+            工程
           </Typography.Title>
           <div className="page-subtitle">
-            按工程管理 BOM 明细；可从 CSV / Excel / 嘉立创工程文件导入，也可新建空工程后手动维护。草稿工程不占用库存，转为正式后才计入占用与缺料判定。
+            可导入 EDA 工程或 BOM 表格，确认实物数量后再入库。
             {projects.length > 0 && ` 当前共 ${formatCount(projects.length)} 个工程。`}
           </div>
         </div>
-        <Space wrap>
-          <Button icon={<CloudUploadOutlined />} onClick={() => openImport()}>
-            导入 BOM / 嘉立创工程
-          </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            新建工程
-          </Button>
-        </Space>
+        <Button type="primary" icon={<CloudUploadOutlined />} onClick={() => openImport()}>
+          导入工程
+        </Button>
+        {libraryId != null && (
+          <ProjectLibraryImport projectId={libraryId} onClose={() => setLibraryId(undefined)} />
+        )}
       </div>
 
       {projectsQuery.isLoading ? (
@@ -141,33 +114,12 @@ export default function ProjectsPage() {
         />
       ) : projects.length === 0 ? (
         <div className="panel projects-empty">
-          <Empty
-            description={
-              <div>
-                <div className="projects-empty-title">还没有工程</div>
-                <div className="muted">
-                  导入 BOM / 嘉立创工程文件，或新建一个空工程后手动维护 BOM 行。
-                </div>
-              </div>
-            }
-          >
-            <Space wrap>
-              <Button icon={<CloudUploadOutlined />} onClick={() => openImport()}>
-                导入 BOM / 嘉立创工程
-              </Button>
-              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-                新建工程
-              </Button>
-            </Space>
-          </Empty>
+          <Empty description="还没有工程" />
         </div>
       ) : (
         <div className="project-grid">
           {projects.map((project) => {
             const status = projectStatusBadge(project);
-            const isDraft = project.status === 'draft';
-            const activatingThis =
-              activateMutation.isPending && activateMutation.variables?.id === project.id;
             const deleteDescription = project.stock_consumed
               ? '该工程已扣减库存，删除不会自动返还库存，请先撤销扣减。删除后将移除该工程的 BOM 行；物料库中的物料会保留。'
               : '删除后将移除该工程的 BOM 行；物料库中的物料会保留。';
@@ -249,30 +201,11 @@ export default function ProjectsPage() {
                     )}
                   </div>
                   <div className="project-card-actions">
-                    {isDraft && (
-                      <Popconfirm
-                        title="转为正式工程？"
-                        description="转为正式后，该工程的 BOM 用量会占用库存（可用量相应减少）；之后仍可执行装配扣减库存。"
-                        okText="转为正式"
-                        cancelText="取消"
-                        onConfirm={async () => {
-                          try {
-                            await activateMutation.mutateAsync(project);
-                          } catch {
-                            // 错误已在 onError 中提示
-                          }
-                        }}
-                      >
-                        <Button
-                          type="link"
-                          size="small"
-                          icon={<CheckCircleOutlined />}
-                          loading={activatingThis}
-                        >
-                          转为正式
-                        </Button>
-                      </Popconfirm>
-                    )}
+                    <Button type="link" size="small" icon={<InboxOutlined />}
+                      disabled={!project.pending_part_count}
+                      onClick={() => setLibraryId(project.id)}>
+                      BOM 入库
+                    </Button>
                     <Button
                       type="link"
                       size="small"
@@ -320,12 +253,12 @@ export default function ProjectsPage() {
         </div>
       )}
 
-      <ProjectFormModal
+      {formState.project && <ProjectFormModal
         open={formState.open}
         project={formState.project}
         onCancel={closeForm}
         onSaved={handleSaved}
-      />
+      />}
     </div>
   );
 }

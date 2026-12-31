@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Layout, Menu, Typography } from 'antd';
-import { CloudUploadOutlined } from '@ant-design/icons';
+import { Layout, Menu, Typography } from 'antd';
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import PartsPage from './pages/parts/PartsPage';
@@ -15,7 +14,7 @@ const { Header, Content } = Layout;
 
 const navItems = [
   { key: '/parts', label: <Link to="/parts">物料库</Link> },
-  { key: '/projects', label: <Link to="/projects">工程 BOM</Link> },
+  { key: '/projects', label: <Link to="/projects">工程</Link> },
   { key: '/settings', label: <Link to="/settings">设置</Link> },
 ];
 
@@ -64,9 +63,6 @@ export default function App() {
             selectedKeys={[selectedNavKey(location.pathname)]}
             items={navItems}
           />
-          <Button type="primary" icon={<CloudUploadOutlined />} onClick={() => openImport()}>
-            导入 BOM / 嘉立创工程
-          </Button>
         </Header>
         <Content className="app-content">
           <div className="page-wrap">

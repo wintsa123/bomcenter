@@ -2,8 +2,8 @@
 //! POST /projects/{id}/consume，POST /projects/{id}/unconsume。
 
 use crate::api_types::{
-    ConsumeRequest, ConsumeResponse, ProjectCreate, ProjectDetail, ProjectPatch, ProjectSummary,
-    UnconsumeResponse,
+    AddToLibraryRequest, AddToLibraryResponse, ConsumeRequest, ConsumeResponse, ProjectCreate,
+    ProjectDetail, ProjectPatch, ProjectSummary, UnconsumeResponse,
 };
 use crate::error::AppError;
 use crate::repo;
@@ -12,7 +12,8 @@ use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
@@ -25,6 +26,11 @@ pub fn router() -> Router<AppState> {
         )
         .route("/projects/{id}/consume", post(consume_project))
         .route("/projects/{id}/unconsume", post(unconsume_project))
+        .route("/projects/{id}/board3d", get(get_board3d))
+        .route(
+            "/projects/{id}/parts/add-to-library",
+            post(add_parts_to_library),
+        )
 }
 
 /// GET /api/projects：按 updated_at desc, id desc 返回 JSON 数组。
@@ -108,5 +114,30 @@ async fn unconsume_project(
 ) -> Result<Json<UnconsumeResponse>, AppError> {
     let id = repo::query::parse_path_id(&id, "工程")?;
     let resp = repo::stock::unconsume_project(&state.db, id).await?;
+    Ok(Json(resp))
+}
+
+/// GET /api/projects/{id}/board3d：返回工程 PCB 3D 模型（直接透传存储的 JSON）。
+async fn get_board3d(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    let id = repo::query::parse_path_id(&id, "工程")?;
+    let json = repo::projects::load_board_model(&state.db, id).await?;
+    let mut resp = Response::new(axum::body::Body::from(json));
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
+    Ok(resp.into_response())
+}
+
+/// POST /api/projects/{id}/parts/add-to-library：把工程 BOM 中未入库物料加入物料库。
+async fn add_parts_to_library(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    payload: Result<Json<AddToLibraryRequest>, JsonRejection>,
+) -> Result<Json<AddToLibraryResponse>, AppError> {
+    let id = repo::query::parse_path_id(&id, "工程")?;
+    let input = parse_json(payload)?;
+    let resp = repo::projects::add_parts_to_library(&state.db, id, &input.items).await?;
     Ok(Json(resp))
 }

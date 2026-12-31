@@ -15,6 +15,8 @@ pub struct Config {
     pub max_upload_bytes: usize,
     pub staging_ttl_secs: i64,
     pub version: String,
+    /// 是否允许从 LCSC/JLCPCB 网络抓取物料图片（测试/离线环境可关闭）。
+    pub image_fetch: bool,
 }
 
 pub fn normalize_base_path(raw: &str) -> String {
@@ -53,6 +55,12 @@ impl Config {
             .and_then(|v| v.parse().ok())
             .filter(|v| *v > 0)
             .unwrap_or(24 * 3600);
+        let image_fetch = std::env::var("BOM_IMAGE_FETCH")
+            .map(|v| {
+                let t = v.trim().to_ascii_lowercase();
+                !matches!(t.as_str(), "0" | "false" | "off" | "no")
+            })
+            .unwrap_or(true);
         Self {
             socket,
             bind,
@@ -62,6 +70,7 @@ impl Config {
             max_upload_bytes: max_upload_mb * 1024 * 1024,
             staging_ttl_secs,
             version,
+            image_fetch,
         }
     }
 
@@ -75,6 +84,7 @@ impl Config {
             max_upload_bytes: 32 * 1024 * 1024,
             staging_ttl_secs: 3600,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            image_fetch: false,
         }
     }
 }
