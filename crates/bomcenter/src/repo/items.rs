@@ -47,6 +47,16 @@ impl BomItemRow {
 const BOM_ITEM_COLUMNS: &str =
     "id, project_id, part_id, designators, qty, note, assembly, confirm_status, created_at, updated_at";
 
+async fn ensure_manual(conn: &mut PgConnection, id: i64) -> Result<(), AppError> {
+    projects::ensure_not_consumed(conn, id).await?;
+    let manual: bool = sqlx::query_scalar("SELECT source_type = 'manual' FROM projects WHERE id = $1")
+        .bind(id).fetch_one(conn).await?;
+    if !manual {
+        return Err(AppError::conflict("IMPORT_REQUIRED", "请通过导入工程文件更新明细"));
+    }
+    Ok(())
+}
+
 fn part_required_error() -> AppError {
     AppError::bad_request("PART_REQUIRED", "必须提供 part_id 或 new_part 之一")
 }
@@ -295,7 +305,7 @@ pub async fn add_item(
 ) -> Result<BomItem, AppError> {
     let mut tx = pool.begin().await?;
     projects::ensure_project_exists(&mut tx, project_id).await?;
-    projects::ensure_not_consumed(&mut tx, project_id).await?;
+    ensure_manual(&mut tx, project_id).await?;
 
     // part_id 或 new_part 二选一
     let part_id = match (&input.part_id, &input.new_part) {
@@ -357,7 +367,7 @@ pub async fn patch_item(
 ) -> Result<BomItem, AppError> {
     let mut tx = pool.begin().await?;
     projects::ensure_project_exists(&mut tx, project_id).await?;
-    projects::ensure_not_consumed(&mut tx, project_id).await?;
+    ensure_manual(&mut tx, project_id).await?;
     let current = load_item_row_for_project(&mut tx, project_id, item_id)
         .await?
         .ok_or_else(|| item_not_found(item_id))?;
@@ -518,7 +528,7 @@ pub async fn patch_item(
 pub async fn delete_item(pool: &PgPool, project_id: i64, item_id: i64) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     projects::ensure_project_exists(&mut tx, project_id).await?;
-    projects::ensure_not_consumed(&mut tx, project_id).await?;
+    ensure_manual(&mut tx, project_id).await?;
     let row = load_item_row_for_project(&mut tx, project_id, item_id)
         .await?
         .ok_or_else(|| item_not_found(item_id))?;

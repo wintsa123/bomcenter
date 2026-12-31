@@ -314,6 +314,20 @@ fn parse_device_name(raw: &str) -> Option<DeviceNameInfo> {
 
 /// 解析嘉立创工程记录流文本（可多个文件拼接成一个切片）并生成 BOM 预览。
 pub fn parse_jlc_streams(streams: &[&str]) -> Result<JlcParsed, AppError> {
+    let mut parsed = parse_documents(streams)?;
+    complete_pcb_assets(&mut parsed);
+    Ok(parsed)
+}
+
+fn complete_pcb_assets(parsed: &mut JlcParsed) {
+    let Some(model) = &parsed.board_model else { return };
+    let existing: Vec<_> = parsed.assets.iter().filter(|a| a.kind == "pcb")
+        .map(|a| (a.doc_uuid.clone(), a.name.clone())).collect();
+    let bytes = parsed.assets.iter().map(|a| a.data.len()).sum();
+    parsed.assets.extend(super::pcb_preview::missing(model, &existing, bytes, parsed.assets.len()));
+}
+
+fn parse_documents(streams: &[&str]) -> Result<JlcParsed, AppError> {
     let mut total_lines = 0usize;
     for stream in streams {
         total_lines += stream.lines().count();
@@ -1057,7 +1071,7 @@ pub fn parse_zip(
         texts.push(decode_text(&data));
     }
     let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
-    let mut parsed = parse_jlc_streams(&refs)?;
+    let mut parsed = parse_documents(&refs)?;
 
     // 图片资产：IMAGE/<docUuid>.webp（嘉立创专业版保存工程时生成），映射为原理图/PCB 预览。
     // 文档标题来自记录流中的 DOCHEAD + META.title；缺失时按 docType 回退命名。
@@ -1134,6 +1148,7 @@ pub fn parse_zip(
         parsed.assets = assets;
     }
 
+    complete_pcb_assets(&mut parsed);
     let detected_format = if !ext_format.is_empty() {
         ext_format.to_string()
     } else if has_epru {

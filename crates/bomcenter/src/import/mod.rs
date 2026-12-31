@@ -12,6 +12,7 @@ pub mod eagle;
 pub mod eda;
 pub mod jlc;
 pub mod jlc_pcb;
+pub(crate) mod pcb_preview;
 pub mod kicad;
 pub mod kicad_cli;
 mod schematic;

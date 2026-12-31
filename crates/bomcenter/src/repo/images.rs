@@ -5,7 +5,7 @@
 //!   再退回「value + package」或 MPN；
 //! - 命中 JLCPCB 元件搜索接口后取 `productBigImageAccessIdUrl` / `minImageAccessIdUrl`
 //!   / `imageList[].productImageAccessIdUrl`，下载图片（<= 3MB）并连同 MIME、宽高缓存到 DB；
-//! - 负缓存：查无图片（none）7 天、抓取失败（error）10 分钟、成功（ok）30 天；
+//! - 负缓存：查无图片（none）7 天、抓取失败（error）10 分钟；成功图片长期保存；
 //!   用户上传（source=upload）永不自动刷新；
 //! - 由 `Config::image_fetch` 控制是否允许外网抓取（测试环境关闭）。
 
@@ -20,7 +20,6 @@ use sqlx::{FromRow, PgPool};
 const SEARCH_URL: &str =
     "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList";
 const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024;
-const TTL_OK_SECS: i64 = 30 * 24 * 3600;
 const TTL_NONE_SECS: i64 = 7 * 24 * 3600;
 const TTL_ERROR_SECS: i64 = 10 * 60;
 
@@ -46,7 +45,7 @@ pub struct ImageData {
 
 impl PartImageRow {
     fn is_fresh(&self, now: DateTime<Utc>) -> bool {
-        if self.source == "upload" && self.status == "ok" {
+        if self.status == "ok" {
             return true;
         }
         let Ok(checked) = DateTime::parse_from_rfc3339(&self.checked_at) else {
@@ -57,7 +56,6 @@ impl PartImageRow {
             return true;
         }
         match self.status.as_str() {
-            "ok" => age < TTL_OK_SECS,
             "none" => age < TTL_NONE_SECS,
             "error" => age < TTL_ERROR_SECS,
             _ => false,
@@ -94,7 +92,7 @@ async fn upsert_row(
          ON CONFLICT(part_id) DO UPDATE SET status = excluded.status, mime = excluded.mime, \
          width = excluded.width, height = excluded.height, source_url = excluded.source_url, \
          source = excluded.source, data = excluded.data, checked_at = excluded.checked_at, \
-         updated_at = excluded.updated_at",
+         updated_at = excluded.updated_at WHERE excluded.source = 'upload' OR part_images.status <> 'ok'",
     )
     .bind(part_id)
     .bind(status)
@@ -265,29 +263,14 @@ pub async fn get_or_fetch(
             format!("物料不存在：{part_id}"),
         ));
     };
-    let cached = load_row(pool, part_id).await?;
     drop(conn);
-
-    let now = Utc::now();
-    if let Some(row) = &cached {
-        if row.is_fresh(now) {
-            if row.status == "ok" {
-                return Ok(Some(ImageData {
-                    mime: row.mime.clone(),
-                    data: row.data.clone(),
-                }));
-            }
-            return Ok(None);
+    if let Some(row) = load_row(pool, part_id).await? {
+        if row.is_fresh(Utc::now()) {
+            return Ok((row.status == "ok").then_some(ImageData { mime: row.mime, data: row.data }));
         }
     }
     if !image_fetch {
-        return Ok(cached
-            .as_ref()
-            .filter(|r| r.status == "ok")
-            .map(|r| ImageData {
-                mime: r.mime.clone(),
-                data: r.data.clone(),
-            }));
+        return Ok(None);
     }
 
     // 关键词序列：立创料号精确匹配 → value → value + package → mpn
@@ -339,13 +322,6 @@ pub async fn get_or_fetch(
     let Some(url) = found_url else {
         if let Some(err) = last_error {
             upsert_row(pool, part_id, "error", "", None, None, "", "jlc", &[]).await?;
-            // 保留旧的 ok 图（过期但好过没有）
-            if let Some(row) = cached.filter(|r| r.status == "ok") {
-                return Ok(Some(ImageData {
-                    mime: row.mime,
-                    data: row.data,
-                }));
-            }
             let _ = err;
             return Ok(None);
         }
@@ -372,12 +348,6 @@ pub async fn get_or_fetch(
         }
         Err(_) => {
             upsert_row(pool, part_id, "error", "", None, None, "", "jlc", &[]).await?;
-            if let Some(row) = cached.filter(|r| r.status == "ok") {
-                return Ok(Some(ImageData {
-                    mime: row.mime,
-                    data: row.data,
-                }));
-            }
             Ok(None)
         }
     }

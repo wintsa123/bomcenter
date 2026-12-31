@@ -32,7 +32,6 @@ import {
   EditOutlined,
   InboxOutlined,
   MinusCircleOutlined,
-  PlusOutlined,
   UndoOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -49,7 +48,6 @@ import {
 import type {
   BomItem,
   ConsumeResponse,
-  FacetsResponse,
   Part,
   ProjectAssetMeta,
   ProjectDetail,
@@ -60,11 +58,9 @@ import type {
 import AssetGallery from '../../components/AssetGallery';
 import AddToLibraryModal from '../../components/AddToLibraryModal';
 
-import BomItemFormModal from '../../components/BomItemFormModal';
 import PartDrawer from '../../components/PartDrawer';
-import PartFormModal from '../../components/PartFormModal';
 import ProjectFormModal from '../../components/ProjectFormModal';
-import { useAttributeDefsQuery, useCategoriesQuery } from '../../components/queries';
+import { useAttributeDefsQuery } from '../../components/queries';
 import {
   displayAttrValue,
   formatCount,
@@ -75,14 +71,6 @@ import {
 } from '../../components/partUtils';
 import { useImportOpener } from '../../importContext';
 import './projects.css';
-
-type ItemFormMode = 'create' | 'edit';
-
-interface ItemFormState {
-  open: boolean;
-  mode: ItemFormMode;
-  item: BomItem | null;
-}
 
 /** 复制文本到剪贴板（优先 Clipboard API，降级到 execCommand）。 */
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -241,11 +229,6 @@ export default function ProjectDetailPage() {
     queryFn: () => apiGet<ProjectDetail>(`projects/${projectId}`),
     enabled: validId,
   });
-  const facetsQuery = useQuery<FacetsResponse>({
-    queryKey: ['facets'],
-    queryFn: () => apiGet<FacetsResponse>('facets'),
-  });
-  const categoriesQuery = useCategoriesQuery();
   const attributeDefsQuery = useAttributeDefsQuery();
 
   const project = detailQuery.data?.project;
@@ -259,26 +242,14 @@ export default function ProjectDetailPage() {
   const isConsumed = project?.stock_consumed === true;
   const isLocked = isConsumed;
 
-  const sortedCategories = useMemo(() => {
-    const list = facetsQuery.data?.categories ?? categoriesQuery.data ?? [];
-    return [...list].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
-  }, [facetsQuery.data, categoriesQuery.data]);
-
   // ---- 抽屉 / 弹窗状态 ----
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerPart, setDrawerPart] = useState<Part | null>(null);
-  const [partFormOpen, setPartFormOpen] = useState(false);
-  const [editingPart, setEditingPart] = useState<Part | null>(null);
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [viewer3dOpen, setViewer3dOpen] = useState(false);
-  const [libraryItems, setLibraryItems] = useState<BomItem[]>();
+  const [libraryItems, setLibraryItems] = useState<{ items: BomItem[]; single: boolean }>();
   const gridRef = useRef<AgGridReact<BomItem>>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [itemForm, setItemForm] = useState<ItemFormState>({
-    open: false,
-    mode: 'create',
-    item: null,
-  });
 
   // ---- 库存扣减 / 状态切换 ----
   const [consuming, setConsuming] = useState(false);
@@ -348,21 +319,6 @@ export default function ProjectDetailPage() {
   };
 
   // ---- mutations ----
-  const deleteItemMutation = useMutation<void, unknown, BomItem>({
-    mutationFn: (item) => apiDelete(`projects/${projectId}/items/${item.id}`),
-    onSuccess: () => {
-      message.success('已删除 BOM 行');
-      invalidateProject();
-    },
-    onError: (error) => {
-      message.error(errorMessage(error));
-      if (errorCode(error) === 'PROJECT_CONSUMED') {
-        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-        queryClient.invalidateQueries({ queryKey: ['projects'] });
-      }
-    },
-  });
-
   const deleteProjectMutation = useMutation<void, unknown, void>({
     mutationFn: () => apiDelete(`projects/${projectId}`),
     onSuccess: () => {
@@ -382,41 +338,6 @@ export default function ProjectDetailPage() {
   // ---- 交互 ----
   const openDrawer = (part: Part) => {
     setDrawerPart(part);
-    setDrawerOpen(true);
-  };
-
-  const openCreateItem = () => {
-    if (isLocked) {
-      message.warning(LOCK_HINT);
-      return;
-    }
-    setItemForm({ open: true, mode: 'create', item: null });
-  };
-  const openEditItem = (item: BomItem) => {
-    if (isLocked) {
-      message.warning(LOCK_HINT);
-      return;
-    }
-    setItemForm({ open: true, mode: 'edit', item });
-  };
-  const closeItemForm = () => setItemForm((prev) => ({ ...prev, open: false }));
-
-  const handleItemSaved = (_saved: BomItem, mode: ItemFormMode) => {
-    setItemForm((prev) => ({ ...prev, open: false }));
-    message.success(mode === 'create' ? '已添加 BOM 行' : '已保存 BOM 行');
-    invalidateProject();
-  };
-
-  const openPartEdit = (part: Part) => {
-    setEditingPart(part);
-    setPartFormOpen(true);
-  };
-
-  const handlePartSaved = (saved: Part, reused: boolean) => {
-    setPartFormOpen(false);
-    if (reused) message.info('已复用已有物料');
-    else message.success('物料已更新');
-    setDrawerPart(saved);
     setDrawerOpen(true);
   };
 
@@ -470,6 +391,8 @@ export default function ProjectDetailPage() {
       {
         headerName: '数值 / 型号',
         colId: 'part',
+        autoHeight: true,
+        wrapText: true,
         width: 230,
         minWidth: 160,
         filter: 'agTextColumnFilter',
@@ -699,7 +622,7 @@ export default function ProjectDetailPage() {
       {
         headerName: '操作',
         colId: 'actions',
-        width: isLocked ? 116 : 206,
+        width: 116,
         minWidth: 90,
         pinned: 'right',
         filter: false,
@@ -710,43 +633,16 @@ export default function ProjectDetailPage() {
           if (!record) return null;
           return (
             <Space size={0} className="bom-row-actions">
-              <Button type="link" size="small" onClick={() => setLibraryItems([record])}>入库</Button>
-              {!isLocked && (
-                <Button type="link" size="small" onClick={() => openEditItem(record)}>
-                  编辑
-                </Button>
-              )}
+              <Button type="link" size="small" onClick={() => setLibraryItems({ items: [record], single: true })}>入库</Button>
               <Button type="link" size="small" onClick={() => openDrawer(record.part)}>
                 详情
               </Button>
-              {!isLocked && (
-                <Popconfirm
-                  title="删除该 BOM 行？"
-                  description="仅从本工程移除，不影响物料库。"
-                  okText="删除"
-                  cancelText="取消"
-                  okButtonProps={{ danger: true }}
-                  onConfirm={async () => {
-                    try {
-                      await deleteItemMutation.mutateAsync(record);
-                    } catch {
-                      // 错误已在 onError 中提示
-                    }
-                  }}
-                >
-                  <Button type="link" size="small" danger>
-                    删除
-                  </Button>
-                </Popconfirm>
-              )}
             </Space>
           );
         },
       },
     ],
-    // 回调闭包使用最新状态：isLocked / projectId / mutation 等
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isLocked, projectId, deleteItemMutation.isPending],
+    [projectId],
   );
 
   const defaultColDef = useMemo<ColDef<BomItem>>(
@@ -1030,26 +926,13 @@ export default function ProjectDetailPage() {
           )}
           <Button disabled={!items.length}
               icon={<InboxOutlined />}
-              onClick={() => setLibraryItems(items)}
+              onClick={() => setLibraryItems({ items, single: false })}
             >
               BOM 导入物料库 ({formatCount(project.part_count)})
           </Button>
           <Button icon={<DownloadOutlined />} onClick={handleExport}>
             导出 CSV
           </Button>
-          {isLocked ? (
-            <Tooltip title={LOCK_HINT}>
-              <span>
-                <Button icon={<PlusOutlined />} disabled>
-                  手动新增行
-                </Button>
-              </span>
-            </Tooltip>
-          ) : (
-            <Button icon={<PlusOutlined />} onClick={openCreateItem}>
-              手动新增行
-            </Button>
-          )}
           <Popconfirm
             title="删除工程？"
             description={deleteProjectDescription}
@@ -1119,9 +1002,6 @@ export default function ProjectDetailPage() {
 
       <div className="bom-stats">
         <span className="bom-stat">
-          行数 <b>{formatCount(project.line_count)}</b>
-        </span>
-        <span className="bom-stat">
           物料数 <b>{formatCount(project.part_count)}</b>
         </span>
         <span className="bom-stat">
@@ -1139,7 +1019,7 @@ export default function ProjectDetailPage() {
 
       {items.length === 0 ? (
         <div className="panel bom-empty">
-          <Empty description="该工程还没有 BOM 行" />
+          <Empty description="请通过「导入更新」加载 BOM 明细" />
         </div>
       ) : (
         <div className="bom-grid-panel">
@@ -1166,20 +1046,6 @@ export default function ProjectDetailPage() {
         </div>
       )}
 
-      {facetsQuery.isError && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginTop: 12 }}
-          message="分类与属性筛选项加载失败，分组顺序可能不准确"
-          description={errorMessage(facetsQuery.error)}
-          action={
-            <Button size="small" onClick={() => facetsQuery.refetch()}>
-              重试
-            </Button>
-          }
-        />
-      )}
 
       <Modal
         open={shortageDialog !== null}
@@ -1234,23 +1100,6 @@ export default function ProjectDetailPage() {
         part={drawerPart}
         attributeDefs={attributeDefsQuery.data}
         onClose={() => setDrawerOpen(false)}
-        onEdit={openPartEdit}
-      />
-      <PartFormModal
-        open={partFormOpen}
-        part={editingPart}
-        categories={sortedCategories}
-        attributeDefs={attributeDefsQuery.data ?? []}
-        onCancel={() => setPartFormOpen(false)}
-        onSaved={handlePartSaved}
-      />
-      <BomItemFormModal
-        open={itemForm.open}
-        mode={itemForm.mode}
-        projectId={projectId}
-        item={itemForm.item}
-        onCancel={closeItemForm}
-        onSaved={handleItemSaved}
       />
       <ProjectFormModal
         open={projectFormOpen}
@@ -1276,7 +1125,8 @@ export default function ProjectDetailPage() {
       <AddToLibraryModal
         open={!!libraryItems}
         projectId={projectId}
-        items={libraryItems ?? []}
+        items={libraryItems?.items ?? []}
+        single={libraryItems?.single}
         onClose={() => setLibraryItems(undefined)}
         onDone={() => setLibraryItems(undefined)}
       />

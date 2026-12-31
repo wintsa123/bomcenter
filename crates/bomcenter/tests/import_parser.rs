@@ -1227,3 +1227,18 @@ fn unknown_extension_text_detects_record_stream_or_csv() {
     assert_eq!(staged.kind, "table");
     assert_eq!(staged.detected_format, "csv");
 }
+
+#[test]
+fn epro2_three_boards_with_two_images_preserves_originals_and_renders_missing_board() {
+    let stream = ["aa", "bb", "cc"].map(|id| format!(r#"{{"type":"DOCHEAD"}}||{{"docType":"PCB","uuid":"{id}"}}|
+{{"type":"META"}}||{{"title":"PCB-{id}"}}|
+{{"type":"POLY"}}||{{"layerId":11,"path":["R",0,0,1000,1000]}}|"#)).join("\n");
+    let zip = build_zip(&[("main.epru", stream.as_bytes()), ("IMAGE/cc.webp", b"original-c"), ("IMAGE/AA.webp", b"original-a")]);
+    let staged = parse_upload(&test_cfg(), "multi.epro2", &zip).unwrap();
+    assert_eq!(staged.assets.len(), 3);
+    assert_eq!(staged.blobs[0].data, b"original-c");
+    assert_eq!(staged.blobs[1].data, b"original-a");
+    assert_eq!(staged.assets[2].doc_uuid, "bb");
+    assert_eq!(staged.assets[2].name, "PCB-bb");
+    assert!(staged.blobs[2].data.starts_with(b"<svg"));
+}

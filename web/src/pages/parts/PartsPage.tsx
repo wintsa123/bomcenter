@@ -4,6 +4,7 @@ import {
   App,
   Button,
   Checkbox,
+  ConfigProvider,
   Dropdown,
   Empty,
   Input,
@@ -30,7 +31,7 @@ import {
   SwapOutlined,
 } from '@ant-design/icons';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiRequestError, apiDelete, apiGet, apiPost, errorMessage } from '../../api/client';
+import { apiGet, apiPost, errorMessage } from '../../api/client';
 import type { FacetsResponse, Part, PartListResponse, ProjectRef } from '../../api/types';
 import AttributeFilter, { type AttrCondition } from '../../components/AttributeFilter';
 import { serializeAttrConditions } from '../../components/attrFilter';
@@ -45,7 +46,6 @@ import {
   categoryTagColor,
   formatCount,
   partDisplayName,
-  projectNamesFromDetails,
   stockStatus,
   stockStatusLabel,
 } from '../../components/partUtils';
@@ -175,7 +175,7 @@ function PartCard({ selected, projects, onSelect, part, onOpen, onEdit, onAdjust
           <Tooltip title="删除物料">
             <Popconfirm
               title="删除物料"
-              description={`确定删除「${partDisplayName(part)}」吗？被工程使用的物料需再次确认后强制删除。`}
+              description={`确定删除「${partDisplayName(part)}」吗？将清零库存，保留工程 BOM、图片和流水。`}
               okText="删除"
               cancelText="取消"
               okButtonProps={{ danger: true }}
@@ -200,7 +200,7 @@ function PartCard({ selected, projects, onSelect, part, onOpen, onEdit, onAdjust
 // ---------------------------------------------------------------------------
 
 export default function PartsPage() {
-  const { message, modal } = App.useApp();
+  const { message } = App.useApp();
   const queryClient = useQueryClient();
   const [source, setSource] = useState<string>();
 
@@ -341,57 +341,6 @@ export default function PartsPage() {
     onSettled: () => { setSelectedIds([]); invalidateData(); },
   });
 
-  // ---- 删除物料（409 PART_IN_USE → 二次确认后强制删除）----
-  const deleteMutation = useMutation<void, unknown, { part: Part; force: boolean }>({
-    mutationFn: ({ part, force }) =>
-      apiDelete(`parts/${part.id}`, force ? { force: true } : undefined),
-    onSuccess: (_data, vars) => {
-      message.success(
-        vars.force
-          ? `已强制删除物料「${partDisplayName(vars.part)}」`
-          : `已删除物料「${partDisplayName(vars.part)}」`,
-      );
-      queryClient.removeQueries({ queryKey: ['part', vars.part.id] });
-      queryClient.removeQueries({ queryKey: ['stock-movements', vars.part.id] });
-      if (drawerPart?.id === vars.part.id) setDrawerOpen(false);
-      if (adjustPart?.id === vars.part.id) setAdjustOpen(false);
-      invalidateData();
-    },
-    onError: (error, vars) => {
-      if (
-        !vars.force &&
-        error instanceof ApiRequestError &&
-        (error.code === 'PART_IN_USE' || error.status === 409)
-      ) {
-        const names = projectNamesFromDetails(error.details);
-        const projectText = names.length > 0 ? names.join('、') : '其他工程';
-        modal.confirm({
-          title: '该物料正在被工程使用',
-          width: 480,
-          okText: '强制删除',
-          okButtonProps: { danger: true },
-          cancelText: '取消',
-          content: (
-            <div className="delete-confirm-content">
-              <p>物料「{partDisplayName(vars.part)}」被以下工程使用：</p>
-              <p className="delete-confirm-projects">{projectText}</p>
-              <p>强制删除后，这些工程中关联的 BOM 行也会被一并移除，且不可恢复。仍要删除吗？</p>
-            </div>
-          ),
-          onOk: async () => {
-            try {
-              await deleteMutation.mutateAsync({ part: vars.part, force: true });
-            } catch {
-              // 错误消息已在 onError 中提示
-            }
-          },
-        });
-        return;
-      }
-      message.error(errorMessage(error));
-    },
-  });
-
   // ---- 交互 ----
   const openCreateForm = () => {
     setEditingPart(null);
@@ -417,14 +366,6 @@ export default function PartsPage() {
     setAdjustPart(updated);
     setDrawerPart((prev) => (prev && prev.id === updated.id ? updated : prev));
     setEditingPart((prev) => (prev && prev.id === updated.id ? updated : prev));
-  };
-
-  const handleDelete = async (part: Part) => {
-    try {
-      await deleteMutation.mutateAsync({ part, force: false });
-    } catch {
-      // 冲突确认或错误提示由 onError 处理
-    }
   };
 
   const handleSaved = (saved: Part, reused: boolean) => {
@@ -518,6 +459,7 @@ export default function PartsPage() {
         />
       )}
 
+      <ConfigProvider componentSize="small">
       <div className="panel parts-filter-panel">
         <div className="parts-cat-chips" role="tablist" aria-label="物料分类">
           <button
@@ -577,7 +519,7 @@ export default function PartsPage() {
             placeholder="品牌 / 厂家"
             value={manufacturers}
             options={manufacturerOptions}
-            style={{ minWidth: 170, flex: '0 1 210px', maxWidth: 320 }}
+            style={{ width: 138 }}
             onChange={(values: string[]) => {
               setManufacturers(values);
               setPage(1);
@@ -592,7 +534,7 @@ export default function PartsPage() {
             placeholder="封装"
             value={packages}
             options={packageOptions}
-            style={{ minWidth: 140, flex: '0 1 180px', maxWidth: 280 }}
+            style={{ width: 120 }}
             onChange={(values: string[]) => {
               setPackages(values);
               setPage(1);
@@ -605,7 +547,7 @@ export default function PartsPage() {
             placeholder="所属工程"
             value={projectId}
             options={projectOptions}
-            style={{ width: 170 }}
+            style={{ width: 136 }}
             onChange={(value: number | undefined) => {
               setProjectId(value ?? undefined);
               setPage(1);
@@ -614,7 +556,7 @@ export default function PartsPage() {
           <Select
             value={sort}
             options={SORT_OPTIONS}
-            style={{ width: 132 }}
+            style={{ width: 112 }}
             onChange={(value: PartSort) => {
               if (!isPartSort(value)) return;
               setSort(value);
@@ -634,7 +576,7 @@ export default function PartsPage() {
           <Select
             value={pageSize}
             options={PAGE_SIZES.map((size) => ({ value: size, label: `每页 ${size} 条` }))}
-            style={{ width: 124 }}
+            style={{ width: 108 }}
             onChange={(value: number) => {
               setPageSize(value);
               setPage(1);
@@ -667,16 +609,14 @@ export default function PartsPage() {
         )}
       </div>
 
-      <div className="parts-result-bar">
-        {rows.length > 0 && (
+      </ConfigProvider>
+      {selected.length > 0 && <div className="parts-result-bar">
           <Checkbox checked={selected.length === rows.length}
             indeterminate={selected.length > 0 && selected.length < rows.length}
             disabled={partsQuery.isPlaceholderData || batchRemoval.isPending}
             onChange={e => setSelectedIds(e.target.checked ? rows.map(p => p.id) : [])}>
             全选本页
           </Checkbox>
-        )}
-        {selected.length > 0 && (
           <Popconfirm title={`从物料库删除 ${selected.length} 种物料？`}
             description={`将清零共 ${formatCount(selected.reduce((n,p) => n+p.stock_qty,0))} 件库存，保留工程 BOM、图片和流水。`}
             okText="确认删除" cancelText="取消" okButtonProps={{ danger: true }}
@@ -684,7 +624,6 @@ export default function PartsPage() {
             <Button danger size="small" disabled={partsQuery.isPlaceholderData}
               loading={batchRemoval.isPending} icon={<DeleteOutlined />}>批量删除（{selected.length}）</Button>
           </Popconfirm>
-        )}
         <span className="muted">
           共 {formatCount(total)} 条
           {activeCategoryName ? ` · 分类：${activeCategoryName}` : ''}
@@ -696,7 +635,7 @@ export default function PartsPage() {
             清空筛选
           </Button>
         )}
-      </div>
+      </div>}
 
       {partsQuery.isError && (
         <Alert
@@ -733,7 +672,7 @@ export default function PartsPage() {
               onOpen={openDrawer}
               onEdit={openEditForm}
               onAdjust={openAdjust}
-              onDelete={handleDelete}
+              onDelete={part => batchRemoval.mutate([part])}
             />
           ))}
         </div>

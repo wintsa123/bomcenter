@@ -56,6 +56,7 @@ impl Resp {
 }
 
 struct TestApp {
+    pool: sqlx::PgPool,
     _tmp: TempDir,
     app: axum::Router,
 }
@@ -66,8 +67,9 @@ async fn setup() -> TestApp {
     let web_dir: PathBuf = tmp.path().join("web");
     let cfg = Config::for_tests(data_dir.clone(), web_dir);
     let pool = common::test_pool().await;
-    let state = AppState::new(cfg, pool);
+    let state = AppState::new(cfg, pool.clone());
     TestApp {
+        pool,
         _tmp: tmp,
         app: build_app(state),
     }
@@ -824,4 +826,25 @@ async fn project_tags_require_matching_voltage_and_batch_removal_is_atomic() {
     assert_status(&r,StatusCode::NO_CONTENT,"批量删除");
     assert_eq!(t.get_json("/api/parts?stock=all").await["total"],1);
     assert_eq!(t.get_json(&format!("/api/projects/{pid}")).await["items"].as_array().unwrap().len(),1);
+}
+
+#[tokio::test]
+async fn clear_only_old_downloads_and_preserve_uploads() {
+    let t = setup().await;
+    let url = "/api/settings/image-cache/clear";
+    for (name, source, age) in [("1k", "jlc", 45), ("2k", "jlc", 1), ("3k", "upload", 45)] {
+        let id = num(&t.create_part(name, "0603", 1).await["id"]);
+        t.upload_image(id, "image/png", &tiny_png()).await;
+        sqlx::query("UPDATE part_images SET source=$1, checked_at=to_char(now() - $2::int * interval '1 day', 'YYYY-MM-DD\"T\"HH24:MI:SSOF') WHERE part_id=$3")
+            .bind(source).bind(age).bind(id).execute(&t.pool).await.unwrap();
+        assert_eq!(t.get(&format!("/api/parts/{id}/image")).await.body, tiny_png());
+    }
+    for invalid in [json!({}), json!({"older_than_days":-1}), json!({"older_than_days":36501})] {
+        assert!(t.post(url, invalid).await.status.is_client_error());
+    }
+    for (days, removed) in [(30, 1), (30, 0), (0, 1)] {
+        assert_eq!(t.post(url, json!({"older_than_days":days})).await.json()["removed"], removed);
+    }
+    let source: String = sqlx::query_scalar("SELECT source FROM part_images").fetch_one(&t.pool).await.unwrap();
+    assert_eq!(source, "upload");
 }

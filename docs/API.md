@@ -214,7 +214,11 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 | PUT | `/api/parts/{id}/image` | `multipart/form-data` 字段 `file`（≤ 2MB，PNG/JPEG/WebP/GIF）；成功返回 `Part`。物料不存在 → `404 PART_NOT_FOUND`；类型或大小不合法 → `400 INVALID_IMAGE` |
 | DELETE | `/api/parts/{id}/image` | `204`，清除图片缓存（下次 GET 重新按 LCSC/JLCPCB 抓取） |
 
-图片缓存表为 `part_images`：由「立创料号优先，其次 `value` / `value+package` / `mpn`」顺序查询 JLCPCB 元件搜索接口抓取并缓存（成功 30 天、无图 7 天、失败 10 分钟后重试；用户上传的图片永久保留）。环境变量 `BOM_IMAGE_FETCH=0|false|off|no` 可关闭外网抓取（离线/测试环境）。
+`POST /api/settings/image-cache/clear` 接收 `{"older_than_days":30}`，必填整数 0 至 36500，0 清除全部抓取成功的物料图片。返回 `{"removed":数量}`，不影响手动上传图片和工程图。
+
+导入工程的 BOM 仅通过文件导入更新，手动增删改明细或强制删除关联物料返回 409 `IMPORT_REQUIRED`。
+
+图片缓存表为 `part_images`：由「立创料号优先，其次 `value` / `value+package` / `mpn`」顺序查询 JLCPCB 元件搜索接口抓取并缓存（成功后长期保存、无图 7 天、失败 10 分钟后重试；用户上传的图片永久保留）。环境变量 `BOM_IMAGE_FETCH=0|false|off|no` 可关闭外网抓取（离线/测试环境）。
 
 ### `POST /api/parts` → `201 PartSaveResponse`
 
@@ -261,7 +265,7 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 
 - 未被任何 BOM 行引用：直接删除。
 - 被引用且 `force` 不为 `true`：`409 PART_IN_USE`，`details.projects` 为按工程聚合的 `{project_id, project_name, qty}`。
-- `force=true`：同一事务内删除引用它的全部 BOM 行，再删除物料（受影响工程更新 `updated_at`）。
+- `force=true`：仅允许清理手动工程引用。若关联导入工程，返回 409 `IMPORT_REQUIRED`。允许时同一事务内删除引用它的 BOM 行，再删除物料（受影响工程更新 `updated_at`）。
 
 ---
 
@@ -314,9 +318,9 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 | PATCH | `/api/projects/{id}` | `{name?, description?}` → `ProjectSummary` |
 | DELETE | `/api/projects/{id}` | `204`，级联删除 BOM 行，物料保留 |
 | GET | `/api/projects/{id}/export.csv` | CSV 文件（见下） |
-| POST | `/api/projects/{id}/items` | 新增 BOM 行 → `200 BomItem` |
-| PATCH | `/api/projects/{id}/items/{item_id}` | 修改/换料 → `200 BomItem` |
-| DELETE | `/api/projects/{id}/items/{item_id}` | `204` |
+| POST | `/api/projects/{id}/items` | 仅手动工程可新增 BOM 行 → `200 BomItem` |
+| PATCH | `/api/projects/{id}/items/{item_id}` | 仅手动工程可修改/换料 → `200 BomItem` |
+| DELETE | `/api/projects/{id}/items/{item_id}` | 仅手动工程可删除，成功返回 `204` |
 | POST | `/api/projects/{id}/consume` | 装配扣减库存 → `200 ConsumeResponse`（见第 8 节） |
 | POST | `/api/projects/{id}/unconsume` | 撤销最近一次装配扣减 → `200 UnconsumeResponse` |
 | GET | `/api/projects/{id}/assets/{asset_id}` | 工程图片字节（见第 10 节） |

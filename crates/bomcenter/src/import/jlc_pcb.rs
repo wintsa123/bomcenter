@@ -44,6 +44,7 @@ struct FootprintData {
 
 #[derive(Debug, Default)]
 struct Scan {
+    doc_uuid: String,
     components: Vec<JlcComponent>,
     attrs_by_parent: HashMap<String, HashMap<String, String>>,
     title: String,
@@ -111,7 +112,7 @@ fn scan_stream(
                 .unwrap_or("")
                 .to_lowercase();
             if current_type == "PCB" {
-                boards.push(Scan::default());
+                boards.push(Scan { doc_uuid: current_uuid.clone(), ..Default::default() });
             }
             continue;
         }
@@ -559,6 +560,7 @@ fn build_board(mut scan: Scan, footprints: &HashMap<String, FootprintData>) -> O
     }
     let mut value = model.to_value();
     value["name"] = scan.title.into();
+    value["doc_uuid"] = scan.doc_uuid.into();
     value["pads"] = serde_json::json!(scan.pads);
     value["traces"] = serde_json::json!(scan.traces);
     Some(value)

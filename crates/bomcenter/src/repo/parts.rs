@@ -1342,6 +1342,11 @@ pub async fn delete_part(pool: &PgPool, id: i64, force: bool) -> Result<(), AppE
     if !usages.is_empty() {
         let now = now_iso();
         for u in &usages {
+            let manual: bool = sqlx::query_scalar("SELECT source_type = 'manual' FROM projects WHERE id = $1 FOR UPDATE")
+                .bind(u.project_id).fetch_one(&mut *tx).await?;
+            if !manual {
+                return Err(AppError::conflict("IMPORT_REQUIRED", "该物料被导入工程引用，请从物料库移除库存"));
+            }
             sqlx::query("UPDATE projects SET updated_at = $1 WHERE id = $2")
                 .bind(&now)
                 .bind(u.project_id)

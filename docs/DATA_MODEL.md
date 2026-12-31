@@ -185,7 +185,7 @@ projects 1 ──── N bom_items N ──── 1 parts（同一物料可在�
 | `checked_at` | TEXT | NOT NULL | 最近一次检查/抓取时间（判断 TTL 用） |
 | `updated_at` | TEXT | NOT NULL | 最近一次写入时间 |
 
-抓取策略（`repo::images`）：关键词顺序为 `supplier_part`（如 `C25804`，按料号精确匹配）→ `value`（如 `10uF`）→ `value + package` → `mpn`；查询 JLCPCB 元件搜索接口并下载图片。TTL：`ok` 30 天、`none` 7 天、`error` 10 分钟，用户上传的 `upload` 永不自动刷新。环境变量 `BOM_IMAGE_FETCH`（默认开启，`0`/`false`/`off`/`no` 关闭）控制是否允许外网抓取。`DELETE /api/parts/{id}/image` 删除缓存行。
+抓取策略（`repo::images`）：关键词顺序为 `supplier_part`（如 `C25804`，按料号精确匹配）→ `value`（如 `10uF`）→ `value + package` → `mpn`；查询 JLCPCB 元件搜索接口并下载图片。缓存策略：`ok` 长期保存，可在设置按抓取时间清除、`none` 7 天、`error` 10 分钟，用户上传的 `upload` 永不自动刷新。环境变量 `BOM_IMAGE_FETCH`（默认开启，`0`/`false`/`off`/`no` 关闭）控制是否允许外网抓取。`DELETE /api/parts/{id}/image` 删除缓存行。
 
 ### 2.11 `_sqlx_migrations`
 

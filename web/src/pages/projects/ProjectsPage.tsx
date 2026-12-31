@@ -161,10 +161,6 @@ export default function ProjectsPage() {
 
                 <div className="project-card-stats">
                   <div className="project-card-stat">
-                    <span className="k">行数</span>
-                    <span className="v">{formatCount(project.line_count)}</span>
-                  </div>
-                  <div className="project-card-stat">
                     <span className="k">物料数</span>
                     <span className="v">{formatCount(project.part_count)}</span>
                   </div>

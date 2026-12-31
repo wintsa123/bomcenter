@@ -1,4 +1,4 @@
-/* 物料相关组件共享样式：AttributeFilter / PartDrawer / PartFormModal / PartPicker / QtyEditor / BomItemFormModal */
+/* 物料相关组件共享样式：AttributeFilter / PartDrawer / PartFormModal */
 
 /* ---------- AttributeFilter ---------- */
 .attr-filter {
@@ -297,79 +297,4 @@
 }
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
-}
-
-/* ---------- PartPicker ---------- */
-.part-picker-option {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 2px 0;
-}
-.part-picker-option-main {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  line-height: 20px;
-}
-.part-picker-option-value {
-  color: #0f172a;
-  font-weight: 600;
-}
-.part-picker-tag {
-  padding: 0 5px;
-  border-radius: 4px;
-  background: #eef2f7;
-  color: #475569;
-  font-size: 11px;
-  line-height: 17px;
-}
-.part-picker-option-meta {
-  color: #475569;
-  font-size: 12px;
-}
-.part-picker-option-sub {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  color: #94a3b8;
-  font-size: 11px;
-  line-height: 16px;
-}
-.part-picker-status {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 10px 0;
-}
-
-/* ---------- QtyEditor ---------- */
-.qty-editor {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.qty-editor .ant-input-number {
-  width: 82px;
-}
-.qty-warn {
-  color: #fa8c16;
-  font-size: 14px;
-  cursor: help;
-}
-
-/* ---------- BomItemFormModal ---------- */
-.bom-item-part-field {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.bom-item-part-field > .ant-select {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.bom-item-part-field > .ant-btn {
-  flex: 0 0 auto;
 }

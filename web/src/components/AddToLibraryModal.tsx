@@ -8,6 +8,7 @@ import { formatCount } from './partUtils';
 
 export interface AddToLibraryModalProps {
   open: boolean;
+  single?: boolean;
   projectId?: number;
   fileRows?: PreviewRow[];
   onImport?: (quantities: number[]) => Promise<AddToLibraryResponse>;
@@ -69,7 +70,7 @@ function buildPendingRows(items: BomItem[]): PendingPartRow[] {
 
 export default function AddToLibraryModal({
   open,
-  projectId, fileRows, onImport,
+  projectId, fileRows, onImport, single = false,
   items,
   onClose,
   onDone,
@@ -231,8 +232,8 @@ export default function AddToLibraryModal({
   return (
     <Modal
       open={open}
-      title="BOM 导入物料库"
-      width={980}
+      title={single ? "单项入库" : "BOM 导入物料库"}
+      width={single ? 410 : 980}
       maskClosable={!mutation.isPending}
       keyboard={!mutation.isPending}
       onCancel={() => {
@@ -249,7 +250,7 @@ export default function AddToLibraryModal({
           disabled={!chosen.length || chosen.some(r => !Number.isSafeInteger(r.qty) || r.qty! < 1 || r.qty! > MAX_QTY)}
           onClick={handleConfirm}
         >
-          确认入库（{chosen.length}）
+          确认入库{!single && `（${chosen.length}）`}
         </Button>,
       ]}
     >
@@ -259,6 +260,15 @@ export default function AddToLibraryModal({
           {submitError}
         </div>
       )}
+      {single ? rows[0] && (
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <strong>{rows[0].part.value} · {rows[0].part.package} {rows[0].part.mpn}</strong>
+          <span>当前库存 {formatCount(rows[0].part.stock_qty ?? 0)} 件</span>
+          <InputNumber autoFocus min={1} max={MAX_QTY} precision={0} aria-label="入库数量"
+            placeholder="请输入本次入库数量" addonAfter="件" style={{ width: '100%' }}
+            value={rows[0].qty} onChange={value => updateQty(rows[0].part_id, value)} />
+        </Space>
+      ) : <>
       <p>输入套数自动填充，也可逐项填写实物数量。留空或填 0 跳过，每项最多 100 万件，已有库存累加。</p>
       <div className="add-to-library-toolbar">
         <Space wrap size={8}>
@@ -293,6 +303,7 @@ export default function AddToLibraryModal({
           scroll={{ x: 960, y: 420 }}
         />
       )}
+      </>}
     </Modal>
   );
 }

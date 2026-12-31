@@ -8,6 +8,7 @@ import {
   Empty,
   Input,
   Popconfirm,
+  Select,
   Space,
   Spin,
   Switch,
@@ -28,7 +29,7 @@ import {
   TagOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiGet, errorMessage, mcpEndpointUrl } from '../../api/client';
+import { apiPost, apiGet, errorMessage, mcpEndpointUrl } from '../../api/client';
 import type {
   FacetsResponse,
   McpInfoResponse,
@@ -819,6 +820,37 @@ function StockRulesPanel() {
 // 设置页
 // ---------------------------------------------------------------------------
 
+function ImageCachePanel() {
+  const [days, setDays] = useState(30);
+  const { message } = AntApp.useApp();
+  const client = useQueryClient();
+  const clear = useMutation({
+    mutationFn: (older_than_days: number) =>
+      apiPost<{ removed: number }>('settings/image-cache/clear', { older_than_days }),
+    onSuccess: ({ removed }) => {
+      client.removeQueries({ queryKey: ['part-image'] });
+      message.success(`已清除 ${removed} 张缓存图片`);
+    },
+    onError: error => message.error(errorMessage(error)),
+  });
+  return (
+    <div className="settings-panel-inner">
+      <div className="settings-section-title">物料图片缓存</div>
+      <p>自动抓取的图片长期保存在服务器。清除后，下次查看时会按需重新抓取。手动上传的图片和工程图不受影响。</p>
+      <Space wrap>
+        <Select aria-label="缓存时间范围" style={{ width: 170 }} value={days} onChange={setDays}
+          disabled={clear.isPending} options={[7, 30, 90, 180, 365, 0].map(value => ({
+            value, label: value ? `${value} 天前抓取的图片` : '全部抓取的图片',
+          }))} />
+        <Popconfirm title={days ? `清除 ${days} 天前抓取的图片？` : '清除全部抓取的图片？'}
+          okText="确认清除" cancelText="取消" onConfirm={() => clear.mutate(days)}>
+          <Button danger loading={clear.isPending}>清除缓存</Button>
+        </Popconfirm>
+      </Space>
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const [activeKey, setActiveKey] = useState('general');
 
@@ -849,6 +881,11 @@ export default function SettingsPage() {
                 </span>
               ),
               children: <GeneralPanel onOpenMcp={() => setActiveKey('mcp')} />,
+            },
+            {
+              key: 'images',
+              label: '图片缓存',
+              children: <ImageCachePanel />,
             },
             {
               key: 'mcp',

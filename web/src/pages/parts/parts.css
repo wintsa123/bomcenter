@@ -28,8 +28,9 @@
 .parts-filter-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
   min-width: 0;
 }
 
@@ -59,7 +60,7 @@
   align-items: center;
   gap: 6px;
   max-width: 240px;
-  padding: 4px 10px;
+  padding: 1px 7px;
   border: 1px solid #e2e8f0;
   border-radius: 999px;
   background: #fff;
@@ -105,9 +106,8 @@
   min-width: 0;
 }
 .parts-search {
-  flex: 0 1 280px;
-  min-width: 180px;
-  max-width: 320px;
+  flex: 1 1 190px;
+  min-width: 160px;
 }
 .parts-filter-extra {
   padding-top: 10px;
@@ -616,11 +616,12 @@
 @media (max-width: 640px) {
   .parts-filter-row > .ant-select,
   .parts-filter-row > .parts-search {
-    flex: 1 1 100% !important;
+    flex: 1 1 40% !important;
     width: auto !important;
     min-width: 0 !important;
     max-width: 100%;
   }
+  .parts-filter-row > .parts-search { flex-basis: 100% !important; }
   .parts-result-bar {
     flex-wrap: wrap;
   }

@@ -138,3 +138,28 @@ pub async fn upsert_asset_by_doc_uuid(
     insert_asset(conn, project_id, asset).await?;
     Ok(())
 }
+
+/// 仅补齐历史工程中缺少的 PCB 图，保留已有图片与 BOM。
+pub async fn repair_pcb_previews(pool: &PgPool) -> Result<usize, AppError> {
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, board_model FROM projects WHERE source_type LIKE 'jlc%' AND board_model <> '' FOR UPDATE"
+    ).fetch_all(&mut *tx).await?;
+    let mut added = 0;
+    for (id, json) in rows {
+        let model = serde_json::from_str(&json).map_err(|e| AppError::internal("board_model", e))?;
+        let assets = list_asset_meta(&mut tx, id).await?;
+        let existing: Vec<_> = assets.iter().filter(|a| a.kind == "pcb")
+            .map(|a| (a.doc_uuid.clone(), a.name.clone())).collect();
+        let bytes = assets.iter().map(|a| a.byte_size as usize).sum();
+        for a in crate::import::pcb_preview::missing(&model, &existing, bytes, assets.len()) {
+            insert_asset(&mut tx, id, &NewAsset {
+                kind: a.kind, name: a.name, doc_uuid: a.doc_uuid, mime: a.mime,
+                width: a.width, height: a.height, data: a.data,
+            }).await?;
+            added += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(added)
+}

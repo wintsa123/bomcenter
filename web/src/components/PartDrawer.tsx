@@ -33,7 +33,7 @@ export interface PartDrawerProps {
   part: Part | null;
   attributeDefs?: AttributeDef[];
   onClose: () => void;
-  onEdit: (part: Part) => void;
+  onEdit?: (part: Part) => void;
 }
 
 /** 库存流水每次拉取的条数（后端 limit 1..200，默认 50）。 */
@@ -194,14 +194,14 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
         footer={
           <div className="part-drawer-footer">
             <Button onClick={onClose}>关闭</Button>
-            <Button
+            {onEdit && <Button
               type="primary"
               icon={<EditOutlined />}
               disabled={!current}
               onClick={() => current && onEdit(current)}
             >
               编辑物料
-            </Button>
+            </Button>}
           </div>
         }
       >

@@ -17,6 +17,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/settings", get(get_settings).patch(patch_settings))
         .route("/settings/mcp-token/rotate", post(rotate_mcp_token))
+        .route("/settings/image-cache/clear", post(clear_image_cache))
         .route("/settings/mcp-info", get(mcp_info))
 }
 
@@ -55,4 +56,24 @@ async fn mcp_info(State(state): State<AppState>) -> Result<Json<McpInfoResponse>
         server_version: state.cfg.version.clone(),
         tools: mcp::tools::tool_infos(),
     }))
+}
+
+#[derive(serde::Deserialize)]
+struct CacheCutoff {
+    older_than_days: u32,
+}
+
+async fn clear_image_cache(
+    State(state): State<AppState>,
+    payload: Result<Json<CacheCutoff>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let days = parse_json(payload)?.older_than_days;
+    if days > 36500 {
+        return Err(AppError::bad_request("INVALID_DAYS", "天数应为 0 至 36500"));
+    }
+    let removed = sqlx::query(
+        "DELETE FROM part_images WHERE source = 'jlc' AND status = 'ok' AND
+         ($1::int = 0 OR checked_at::timestamptz < now() - $1::int * interval '1 day')"
+    ).bind(days as i32).execute(&state.db).await?.rows_affected();
+    Ok(Json(serde_json::json!({"removed": removed})))
 }

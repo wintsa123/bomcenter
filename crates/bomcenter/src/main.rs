@@ -39,6 +39,10 @@ async fn run(cfg: Config) -> Result<(), AppError> {
     std::fs::create_dir_all(&staging).map_err(|e| AppError::internal("create staging", e))?;
 
     let pool = db::init_pool().await?;
+    if std::env::args().any(|arg| arg == "--repair-pcb-previews") {
+        println!("补齐 PCB 预览 {} 张", bomcenter::repo::assets::repair_pcb_previews(&pool).await?);
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--migrate-only") {
         return Ok(());
     }
