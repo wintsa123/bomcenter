@@ -13,23 +13,15 @@ mkdir -p "$ROOT/dist"
   printf '%s\n' "$output"
   [[ "$output" == *"Packing successfully"* ]] || { echo "fnpack 未生成有效包。" >&2; exit 1; }
   python3 - <<'PY'
-import io
-import tarfile
+import io, tarfile
 from pathlib import Path
 package = Path('bomcenter.fpk')
 with tarfile.open(package, 'r:gz') as archive:
-    files = [(member, archive.extractfile(member).read() if member.isfile() else None) for member in archive]
-with tarfile.open(package, 'w:gz') as archive:
-    for member, data in files:
-        archive.addfile(member, io.BytesIO(data) if data is not None else None)
-    archive.add('../fpk/app/ui', arcname='ui')
-with tarfile.open(package, 'r:gz') as archive:
-    assert 'manifest' in archive.getnames()
-    assert 'ui/config' in archive.getnames()
-    compose = tarfile.open(fileobj=archive.extractfile('app.tgz'), mode='r:gz')
-    assert 'docker/docker-compose.yaml' in compose.getnames()
-    assert 'ui/config' in compose.getnames()
-print('FPK 结构和 Docker 项目检查通过。')
+    names = set(archive.getnames())
+    assert {'manifest', 'META-INF/checksums.json', 'META-INF/signature.json', 'app.tgz'} <= names
+    app = tarfile.open(fileobj=io.BytesIO(archive.extractfile('app.tgz').read()), mode='r:gz')
+    assert {'docker/docker-compose.yaml', 'ui/config'} <= set(app.getnames())
+print('FPK 原生签名包结构检查通过。')
 PY
   sha256sum bomcenter.fpk > bomcenter.fpk.sha256
 )
