@@ -4,6 +4,7 @@
   <p><strong>管理手头的元器件，核对下一块板子还缺什么。</strong></p>
   <p>
     <a href="VERSION"><img alt="版本 0.4.0" src="https://img.shields.io/badge/bomcenter-0.4.0-2563eb?style=flat-square" /></a>
+    <a href="#部署与维护"><img alt="PostgreSQL 16 + pgvector" src="https://img.shields.io/badge/PostgreSQL_16-pgvector-336791?style=flat-square&amp;logo=postgresql&amp;logoColor=white" /></a>
     <a href="https://hub.docker.com/r/wintsa/bomcenter"><img alt="Docker Hub" src="https://img.shields.io/badge/Docker_Hub-wintsa%2Fbomcenter-0e7490?style=flat-square&amp;logo=docker&amp;logoColor=white" /></a>
     <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" /></a>
   </p>
@@ -19,6 +20,8 @@
 
 BOM 配件库是一个自托管的电子元器件库存与工程管理工具。导入 Excel、CSV 或 EDA 工程后，可以按位号核对用量、定位缺料，也可以从一颗元件反查用过它的所有工程。
 
+**数据库采用 PostgreSQL 16**，默认启用 pgvector 和 pg_trgm。Docker Compose 会同时启动应用和数据库。
+
 ![环境监测主板的 BOM 明细，红色行标出短缺物料及缺口数量](docs/images/bom.png)
 
 | [工程概览](docs/images/projects.png) | [PCB 三维预览](docs/images/pcb.png) |
@@ -27,14 +30,14 @@ BOM 配件库是一个自托管的电子元器件库存与工程管理工具。�
 
 ## 快速开始
 
-在安装了 Git 和 Docker Compose v2 的主机上运行以下命令，直接构建当前版本。首次启动会创建独立的 PostgreSQL 数据卷。旧版升级请先阅读[迁移步骤](#迁移旧版数据)。
+首次部署需要 Git、OpenSSL 和 Docker Compose v2。以下命令从 Docker Hub 拉取镜像并创建 PostgreSQL 数据卷。从 0.3.0 升级请先阅读[迁移指南](docs/MIGRATION.md)。
 
 ```bash
 git clone https://github.com/wintsa123/bomcenter.git
 cd bomcenter
 umask 077
 test -f docker/.env || echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" > docker/.env
-docker compose -f docker/docker-compose.yml up -d --build
+docker compose --env-file docker/.env -f docker/docker-compose.hub.yml up -d --wait
 ```
 
 打开 **[http://localhost:18086](http://localhost:18086)**。部署在 NAS 上时，将 `localhost` 换成 NAS 的局域网地址。
@@ -79,7 +82,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 直接上传嘉立创 EDA 工程文件：
 
 - 支持 `.epro2`（zip 包；解析其中的 `project2.json` 与 `.epru` 记录流）、`.epro`、`.esch`、`.esch2`、`.zip`（同结构压缩包）以及 `.eprj3` 的 best-effort 解析。
-- **不支持 `.eprj2` / `.eprj`（SQLite 格式）**：请先在嘉立创 EDA 中导出为 `.epro2` 再上传。
+- **不支持 `.eprj2` / `.eprj`**：请先在嘉立创 EDA 中导出为 `.epro2` 再上传。
 - 无需列映射：器件（DEVICE）与原理图页上的位号（SCH_PAGE 的 COMPONENT）会自动合并成 BOM 行；器件自带 `Description`/`tags` 中的属性会自动抽取为物料属性；分类按标签和位号自动归类。解析结果同样可以预览，再选择新建/覆盖/合并工程。
 
 ### 导入 KiCad / Eagle / Altium 等 EDA 工程（0.4.0）
@@ -161,29 +164,16 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 数据库仅在 Compose 网络内开放。应用启动时启用 `vector` 和 `pg_trgm` 扩展。现有搜索仍按关键字匹配，未接入嵌入模型。自建数据库时提供 `DATABASE_URL`，提前安装这两个扩展。
 
-**Docker Hub 部署**沿用快速开始中的 `docker/.env`。请保管好密码文件，切勿重新生成后覆盖已有密码。
+**从源码构建**时沿用快速开始中的 `docker/.env`。请保管好密码文件，切勿重新生成后覆盖已有密码。
 
 ```bash
-docker compose -f docker/docker-compose.hub.yml up -d
+docker compose --env-file docker/.env -f docker/docker-compose.yml up -d --build --wait
 curl -fsS http://localhost:18086/api/health
 ```
 
 ### 迁移旧版数据
 
-以下命令适用于 0.3.0 的 SQLite 库和全新的 PostgreSQL 库。先按快速开始创建密码文件，保留旧容器和镜像。迁移工具用 Python 标准库只读打开备份，事务内检查表行数与实物总量。迁移失败时保留备份并启动旧容器。
-
-```bash
-set -eo pipefail
-dc() { docker compose -f docker/docker-compose.yml "$@"; }
-dc build bomcenter
-dc up -d --wait db
-dc run --rm --no-deps bomcenter --migrate-only
-docker stop bomcenter
-backup=$(mktemp -d)
-docker cp bomcenter:/data/. "$backup/"
-python3 scripts/migrate-sqlite.py "$backup/bomcenter.db" | dc exec -T db psql -X -q -U bomcenter -d bomcenter
-dc up -d --wait
-```
+从 0.3.0 升级时，先按[旧版数据库迁移指南](docs/MIGRATION.md)备份并迁移数据。直接启动新版会连接新建的 PostgreSQL 库，旧数据不会自动导入。
 
 ### 数据备份与离线部署
 
@@ -203,6 +193,8 @@ docker compose -f docker/docker-compose.yml exec -T db pg_dump -U bomcenter -Fc 
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `POSTGRES_PASSWORD` | Compose 必填 | 保存在 `docker/.env`，用于初始化数据库并生成应用连接地址 |
+| `DATABASE_URL` | Compose 自动配置 | 本地运行需提供 PostgreSQL 连接地址，如 `postgresql://用户:密码@主机:5432/bomcenter` |
 | `BOM_BIND` | `127.0.0.1:8787` | TCP 监听地址。Docker 镜像固定设为 `0.0.0.0:8080`，Compose 映射到宿主机 `18086` |
 | `BOM_DATA_DIR` | `data`（本地）/ `/data`（Docker） | 导入暂存目录 |
 | `BOM_WEB_DIR` | `web/dist`（本地）/ `/app/www`（Docker） | 前端构建产物目录 |
@@ -394,8 +386,8 @@ cd web && npm run typecheck && npm run build
 bash -n scripts/*.sh
 
 # Compose 配置校验（不启动容器）
-docker compose -f docker/docker-compose.yml config
-docker compose -f docker/docker-compose.deploy.yml config
+docker compose -f docker/docker-compose.yml config -q
+docker compose -f docker/docker-compose.deploy.yml config -q
 
 # 镜像构建（需要能拉取/已有基础镜像）
 scripts/build-docker.sh --no-save
