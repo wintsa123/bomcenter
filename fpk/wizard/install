@@ -1,1 +1,1 @@
-[{"stepTitle":"BOM 配件库","items":[{"type":"tips","helpText":"安装时将自动安装所需 Docker 运行环境并启动 BOMCenter 与 PostgreSQL 服务。首次启动约需拉取容器镜像，请等待服务健康检查完成。桌面入口使用 HTTP 18086 端口，数据库、图片缓存和 3D 模型保存在 Docker 持久化卷中。"}]}]
+[{"stepTitle":"BOM 配件库","items":[{"type":"tips","helpText":"BOM 配件库专为电子工程师设计，解决元器件型号分散、库存不准、工程 BOM 难复用、缺料难追踪等问题。支持 KiCad、Eagle、Altium 等工程导入，统一管理物料与库存，按需缓存物料图片和 3D 模型，并提供 MCP 接口供 AI 助手查询物料、分析 BOM、匹配替代料和辅助工程协作。安装时会自动安装 Docker 运行环境并启动 BOMCenter 与 PostgreSQL 服务。"}]}]
