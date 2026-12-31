@@ -426,13 +426,6 @@ export default function ProjectDetailPage() {
               >
                 {part.value || '（无型号）'}
               </div>
-              {!part.in_library && (
-                <Tooltip title="该物料尚未加入物料库（仅存在于本工程 BOM）；可在上方「BOM 导入物料库」批量入库">
-                  <Tag color="orange" className="bom-pending-tag">
-                    未入库
-                  </Tag>
-                </Tooltip>
-              )}
               {part.mpn && (
                 <div className="part-cell-desc" title={part.mpn}>
                   {part.mpn}

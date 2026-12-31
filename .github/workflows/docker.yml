@@ -1,0 +1,80 @@
+name: 构建 BOMCenter 镜像
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 在原生架构上构建并导出镜像
+        run: |
+          image="wintsa/bomcenter:$(cat VERSION)-$ARCH"
+          docker build --build-arg NPM_REGISTRY=https://registry.npmjs.org -f docker/Dockerfile -t "$image" .
+          test "$(docker image inspect "$image" --format '{{.Architecture}}')" = "$ARCH"
+          docker save "$image" | gzip > "bomcenter-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bomcenter-${{ matrix.arch }}
+          path: bomcenter-*.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 检查发布配置
+        id: config
+        env:
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未设置 DOCKERHUB_TOKEN，仅保留双架构构建产物"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.publish == 'true'
+      - uses: actions/download-artifact@v4
+        if: steps.config.outputs.publish == 'true'
+        with:
+          pattern: bomcenter-*
+          merge-multiple: true
+      - uses: docker/login-action@v3
+        if: steps.config.outputs.publish == 'true'
+        with:
+          username: wintsa
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: 发布版本和 latest 多架构清单
+        if: steps.config.outputs.publish == 'true'
+        run: |
+          repo=wintsa/bomcenter
+          version=$(cat VERSION)
+          for arch in amd64 arm64; do
+            docker load -i "bomcenter-$arch.tar.gz"
+            docker push "$repo:$version-$arch"
+          done
+          docker buildx imagetools create -t "$repo:$version" -t "$repo:latest" \
+            "$repo:$version-amd64" "$repo:$version-arm64"
+          docker buildx imagetools inspect "$repo:$version"

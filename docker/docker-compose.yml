@@ -23,7 +23,7 @@ services:
       POSTGRES_USER: bomcenter
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置随机十六进制密码}
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - ${BOM_POSTGRES_DIR:-postgres-data}:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U bomcenter -d bomcenter"]
       interval: 3s
@@ -39,7 +39,7 @@ services:
       #   NPM_REGISTRY: https://registry.npmmirror.com
       #   CARGO_REGISTRY: sparse+https://rsproxy.cn/index/
       #   RUNTIME_IMAGE: m.daocloud.io/gcr.io/distroless/cc-debian12   # 拉不动 gcr.io 时的镜像站
-    image: bomcenter:0.4.9
+    image: bomcenter:0.5.0
     depends_on:
       db:
         condition: service_healthy
@@ -49,10 +49,14 @@ services:
       - "18086:8080"
     volumes:
       - bomcenter-data:/data
+      - ${BOM_IMAGE_CACHE_DIR:-bomcenter-data}:/image-store
+      - ${BOM_MODEL_CACHE_DIR:-bomcenter-data}:/model-store
     environment:
       DATABASE_URL: postgresql://bomcenter:${POSTGRES_PASSWORD}@db:5432/bomcenter
       BOM_BIND: "0.0.0.0:8080"
       BOM_DATA_DIR: /data
+      BOM_IMAGE_CACHE_DIR: ${BOM_IMAGE_CACHE_DIR:+/image-store}
+      BOM_MODEL_CACHE_DIR: ${BOM_MODEL_CACHE_DIR:+/model-store}
       BOM_WEB_DIR: /app/www
       BOM_LOG: info
       BOM_MODEL_FETCH: ${BOM_MODEL_FETCH:-1}

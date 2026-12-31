@@ -277,7 +277,7 @@ async fn get_part_image(
 ) -> Result<Response, AppError> {
     let id = parse_path_id(&id, "物料")?;
     let image =
-        repo::images::get_or_fetch(&state.http, state.cfg.image_fetch, &state.db, id).await?;
+        repo::images::get_or_fetch(&state.http, &state.cfg, &state.db, id).await?;
     match image {
         Some(img) => {
             let mut resp = (StatusCode::OK, img.data).into_response();

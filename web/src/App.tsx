@@ -1,3 +1,4 @@
+import { AppstoreOutlined, ProjectOutlined, SettingOutlined } from '@ant-design/icons';
 import { Logout } from './components/Account';
 import { useEffect, useState } from 'react';
 import { Layout, Menu, Typography } from 'antd';
@@ -14,9 +15,9 @@ import { ImportContext } from './importContext';
 const { Header, Content } = Layout;
 
 const navItems = [
-  { key: '/parts', label: <Link to="/parts">物料库</Link> },
-  { key: '/projects', label: <Link to="/projects">工程</Link> },
-  { key: '/settings', label: <Link to="/settings">设置</Link> },
+  { key: '/parts', icon: <AppstoreOutlined />, label: <Link to="/parts">物料库</Link> },
+  { key: '/projects', icon: <ProjectOutlined />, label: <Link to="/projects">工程</Link> },
+  { key: '/settings', icon: <SettingOutlined />, label: <Link to="/settings">设置</Link> },
 ];
 
 const DEFAULT_SITE_NAME = 'BOM 配件库';
@@ -55,8 +56,8 @@ export default function App() {
       <Layout className="app-shell">
         <Header className="app-header">
           <Link to="/parts" className="app-brand">
-            <span className="app-brand-mark">BOM</span>
-            <span>{siteName}</span>
+            <img className="app-brand-mark" src="./favicon.svg" alt="" />
+            <span title={siteName}>{siteName}</span>
           </Link>
           <Menu
             mode="horizontal"

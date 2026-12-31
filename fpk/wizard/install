@@ -1,0 +1,1 @@
+[{"stepTitle":"BOM 配件库","items":[{"type":"tips","helpText":"本应用仅添加桌面入口。请先将本机 BOMCenter 服务映射至 HTTP 18086 端口。停用或卸载入口不会影响 Docker 服务与数据。"}]}]

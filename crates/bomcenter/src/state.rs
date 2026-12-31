@@ -22,7 +22,7 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let mut models = reqwest::Client::builder()
-            .user_agent("BOMCenter/0.4.9 (PCB model viewer)")
+            .user_agent("BOMCenter/0.5.0 (PCB model viewer)")
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none());

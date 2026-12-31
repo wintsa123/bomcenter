@@ -1,6 +1,10 @@
 :root {
-  color: #0f172a;
-  background: #f3f5f9;
+  --accent: #006e91;
+  --tint: #e2f7fc;
+  --line: #d3e1ea;
+  --surface-shadow: 0 3px 10px #102e4908;
+  color: #112b40;
+  background: #eff5f9;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
   font-synthesis: none;
@@ -19,11 +23,31 @@ body,
 }
 
 body {
-  background: #f3f5f9;
+  cursor: default;
+  caret-color: transparent;
 }
 
-.app-shell {
-  min-height: 100%;
+/* 仅界面控件禁选，型号、表格数据和说明仍可拖选复制。 */
+:where(button, .app-header, .page-title, .ant-tabs-tab, .ant-menu, .ant-select-item,
+       .ant-modal-title, .ant-drawer-title, .ant-form-item-label, .ant-steps-item-title) {
+  user-select: none;
+}
+input, textarea, [contenteditable]:not([contenteditable="false"]) {
+  caret-color: auto;
+  user-select: text;
+}
+::selection {
+  color: #072c41;
+  background: #9feafa;
+}
+:where(a, button, [tabindex]):focus-visible {
+  outline: 2px solid #00a7c4;
+  outline-offset: 2px;
+}
+
+.ant-layout.app-shell {
+  background: radial-gradient(#4788a51a 1px, transparent 1px) 0 0 / 20px 20px;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }
@@ -37,41 +61,51 @@ body {
   gap: 24px;
   padding: 0 24px;
   height: 56px;
-  background: #ffffff;
-  border-bottom: 1px solid #e5e9f0;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  line-height: 56px;
+  background: url('./traces.svg') right 135px center / auto 100% no-repeat,
+    linear-gradient(105deg, #081a2e, #10344c 80%, #092033);
+  border-bottom: 1px solid #147692;
+  box-shadow: 0 3px 14px #08243e20;
 }
 
-.app-brand {
+.app-header .app-brand {
+  min-width: 0;
+  max-width: 38%;
   display: flex;
   align-items: center;
   gap: 10px;
   font-size: 17px;
   font-weight: 700;
-  color: #0f172a;
+  color: white;
   white-space: nowrap;
   text-decoration: none;
 }
 
-.app-brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #2563eb, #0ea5e9);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: -0.5px;
+.app-brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.app-nav {
+.app-brand-mark {
+  width: 32px;
+  height: 32px;
+  filter: drop-shadow(0 0 8px #24d7ef36);
+}
+
+.app-header .app-logout {
+  color: #c5dae7;
+  margin-left: auto;
+}
+.app-header .app-logout:not(:disabled):hover {
+  background: #ffffff15;
+  color: white;
+}
+
+.app-header .app-nav {
   flex: 1;
   min-width: 0;
-  border-bottom: none !important;
-  background: transparent !important;
+  border-bottom: none;
+  background: transparent;
 }
 
 .app-content {
@@ -94,21 +128,26 @@ body {
   flex-wrap: wrap;
 }
 
-.page-title {
-  margin: 0 !important;
-  font-size: 22px !important;
-  line-height: 1.3 !important;
+.page-head .page-title {
+  border-inline-start: 4px solid #00a7bf;
+  padding-inline-start: 10px;
+  letter-spacing: .025em;
+  font-weight: 700;
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.3;
 }
 
 .page-subtitle {
-  color: #64748b;
-  margin-top: 4px;
+  color: #50697c;
+  margin-top: 6px;
   font-size: 13px;
 }
 
 .panel {
   background: #fff;
-  border: 1px solid #e5e9f0;
+  border: 1px solid var(--line);
+  box-shadow: var(--surface-shadow);
   border-radius: 12px;
   padding: 16px;
 }
@@ -129,7 +168,8 @@ body {
 
 .stat-card {
   background: #fff;
-  border: 1px solid #e5e9f0;
+  border: 1px solid var(--line);
+  box-shadow: var(--surface-shadow);
   border-radius: 12px;
   padding: 12px 16px;
 }
@@ -171,15 +211,15 @@ body {
   margin: 1px 4px 1px 0;
   padding: 0 7px;
   border-radius: 6px;
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: var(--tint);
+  color: var(--accent);
   font-size: 12px;
   line-height: 22px;
   white-space: nowrap;
 }
 
 .muted {
-  color: #94a3b8;
+  color: #60778b;
 }
 
 .nowrap {
@@ -195,7 +235,7 @@ body {
 }
 
 .clickable {
-  color: #2563eb;
+  color: var(--accent);
   cursor: pointer;
 }
 
@@ -287,6 +327,7 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .app-header {
+    background: linear-gradient(105deg, #081a2e, #10344c);
     padding: 0 12px;
     gap: 12px;
   }
@@ -301,17 +342,46 @@ body {
     height: auto;
     min-height: 56px;
     flex-wrap: wrap;
-    padding: 8px 12px;
-    gap: 8px 12px;
+    padding: 8px 12px 0;
+    line-height: 32px;
+    gap: 6px 12px;
   }
-  .app-brand {
+  .app-header .app-brand {
+  min-width: 0;
+  max-width: 38%;
     font-size: 16px;
   }
-  .app-nav {
+  .app-header .app-nav {
+    line-height: 42px;
+    justify-content: center;
     order: 3;
     flex: 1 1 100%;
     width: 100%;
   }
 }
-.login-page { min-height:100dvh; display:grid; place-items:center; padding:20px; background:#f1f5fb }
-.login-page .ant-card { box-shadow:0 12px 38px #15346910 }
+
+.login-page {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: min(100%, 390px);
+  place-content: center;
+  padding: 20px;
+  background: url('./traces.svg') center / 1200px auto no-repeat,
+    radial-gradient(#39c7dc29 1px, transparent 1px) center / 20px 20px,
+    radial-gradient(ellipse at center, #104765, #061628 80%);
+}
+.login-page .ant-card {
+  border-top: 3px solid #32d2e6;
+  box-shadow: 0 20px 70px #00122580;
+}
+.login-page .ant-card-head-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 19px;
+  padding: 18px 0;
+  user-select: none;
+}
+.login-page .ant-btn {
+  min-height: 38px;
+}

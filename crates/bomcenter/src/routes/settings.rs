@@ -76,6 +76,10 @@ async fn clear_image_cache(
         "DELETE FROM part_images WHERE source = 'jlc' AND status = 'ok' AND
          ($1::int = 0 OR checked_at::timestamptz < now() - $1::int * interval '1 day')"
     ).bind(days as i32).execute(&state.db).await?.rows_affected();
+    if let Some(dir) = &state.cfg.image_cache_dir {
+        clear_downloads(dir, days, crate::repo::images::is_cache_file)
+            .await.map_err(|e| AppError::internal("清理图片缓存", e))?;
+    }
     Ok(Json(serde_json::json!({"removed": removed})))
 }
 
@@ -87,12 +91,17 @@ async fn clear_model_cache(
     if days > 36500 {
         return Err(AppError::bad_request("INVALID_DAYS", "天数应为 0 至 36500"));
     }
-    let removed = clear_models(&state.cfg.data_dir.join("easyeda"), days)
+    let removed = clear_models(&state.cfg.model_cache_dir, days)
         .await.map_err(|e| AppError::internal("清理模型缓存", e))?;
     Ok(Json(serde_json::json!({"removed": removed})))
 }
 
 async fn clear_models(dir: &std::path::Path, days: u32) -> std::io::Result<usize> {
+    clear_downloads(dir, days, |name| name.strip_suffix(".obj").is_some_and(crate::repo::resources::is_code)
+            || (name.starts_with("kicad-") && name.contains(".3dshapes-") && name.ends_with(".step"))).await
+}
+
+async fn clear_downloads(dir: &std::path::Path, days: u32, downloaded: impl Fn(&str) -> bool) -> std::io::Result<usize> {
     use std::time::{Duration,SystemTime};
     let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
@@ -104,9 +113,7 @@ async fn clear_models(dir: &std::path::Path, days: u32) -> std::io::Result<usize
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name();
         let Some(name)=name.to_str() else {continue};
-        let downloaded=name.strip_suffix(".obj").is_some_and(crate::repo::resources::is_code)
-            || (name.starts_with("kicad-") && name.contains(".3dshapes-") && name.ends_with(".step"));
-        if !downloaded || !entry.file_type().await?.is_file() {continue}
+        if !downloaded(name) || !entry.file_type().await?.is_file() {continue}
         if days == 0 || entry.metadata().await?.modified()? < cutoff {
             match tokio::fs::remove_file(entry.path()).await {
                 Ok(()) => count += 1,

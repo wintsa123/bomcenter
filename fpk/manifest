@@ -1,0 +1,15 @@
+appname=bomcenter
+version=0.5.0
+display_name=BOM 配件库
+desc=打开本机已部署的 BOMCenter 配件库。请先启动 Docker 服务并映射到 18086 端口。
+source=thirdparty
+platform=all
+maintainer=
+maintainer_url=
+distributor=
+distributor_url=
+desktop_uidir=ui
+desktop_applaunchname=bomcenter.main
+checkport=false
+ctl_stop=true
+disable_authorization_path=true

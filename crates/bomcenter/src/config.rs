@@ -9,6 +9,8 @@ pub struct Config {
     /// TCP 监听地址（Docker / 本地开发）。
     pub bind: String,
     pub data_dir: PathBuf,
+    pub model_cache_dir: PathBuf,
+    pub image_cache_dir: Option<PathBuf>,
     pub web_dir: PathBuf,
     /// 网关前缀，例如 `/app/bomcenter`；为空表示根路径。
     pub base_path: String,
@@ -64,6 +66,11 @@ impl Config {
         Self {
             socket,
             bind,
+            model_cache_dir: std::env::var_os("BOM_MODEL_CACHE_DIR")
+                .filter(|v| !v.is_empty()).map(PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("easyeda")),
+            image_cache_dir: std::env::var_os("BOM_IMAGE_CACHE_DIR")
+                .filter(|v| !v.is_empty()).map(PathBuf::from),
             data_dir,
             web_dir,
             base_path,
@@ -78,6 +85,8 @@ impl Config {
         Self {
             socket: None,
             bind: "127.0.0.1:0".to_string(),
+            model_cache_dir: data_dir.join("easyeda"),
+            image_cache_dir: None,
             data_dir,
             web_dir,
             base_path: String::new(),

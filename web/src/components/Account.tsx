@@ -1,3 +1,4 @@
+import { LogoutOutlined } from '@ant-design/icons';
 import { Alert, App, Button, Card, Form, Input, Spin } from 'antd';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { apiGet, apiPost, errorMessage } from '../api/client';
@@ -10,7 +11,7 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
   if (session.isPending) return <Spin fullscreen />;
   if (session.data) return children;
   return <main className="login-page">
-    <Card style={{ width: 380, maxWidth: '100%' }} title={<><span className="app-brand-mark">BOM</span> 配件库</>}>
+    <Card title={<><img className="app-brand-mark" src="./favicon.svg" alt="" /> BOM 配件库</>}>
       <AccountForm login />
     </Card>
   </main>;
@@ -49,5 +50,5 @@ export function Logout() {
     mutationFn: () => apiPost('auth/logout'), onSuccess: () => window.location.reload(),
     onError: e => message.error(errorMessage(e)),
   });
-  return <Button type="text" style={{marginLeft:'auto'}} onClick={()=>logout.mutate()} loading={logout.isPending}>退出登录</Button>;
+  return <Button type="text" className="app-logout" icon={<LogoutOutlined />} onClick={()=>logout.mutate()} loading={logout.isPending}>退出登录</Button>;
 }

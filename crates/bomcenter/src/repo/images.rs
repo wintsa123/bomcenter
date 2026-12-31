@@ -3,7 +3,7 @@
 //! 抓图策略：
 //! - 优先使用用户指定的料号、原始料号或唯一可信匹配，无法确定时保留占位。
 //! - 命中 JLCPCB 元件搜索接口后取 `productBigImageAccessIdUrl` / `minImageAccessIdUrl`
-//!   / `imageList[].productImageAccessIdUrl`，下载图片（<= 3MB）并连同 MIME、宽高缓存到 DB；
+//!   / `imageList[].productImageAccessIdUrl`，下载图片（<= 3MB），元数据入库，图片可选存放到文件目录；
 //! - 负缓存：查无图片（none）7 天、抓取失败（error）10 分钟；成功图片长期保存；
 //!   用户上传（source=upload）永不自动刷新；
 //! - 由 `Config::image_fetch` 控制是否允许外网抓取（测试环境关闭）。
@@ -62,7 +62,30 @@ impl PartImageRow {
     }
 }
 
-async fn load_row(pool: &PgPool, part_id: i64) -> Result<Option<PartImageRow>, AppError> {
+// 下载图的空 data 表示外置缓存，用更新时间隔离同一个物料的不同版本。
+fn cache_name(id: i64, updated: &str) -> Option<String> {
+    let ms = DateTime::parse_from_rfc3339(updated).ok()?.timestamp_millis();
+    Some(format!("bom-{id}-{ms}.img"))
+}
+
+pub fn is_cache_file(name: &str) -> bool {
+    let Some((id, ms)) = name.strip_prefix("bom-").and_then(|s| s.strip_suffix(".img"))
+        .and_then(|s| s.split_once('-')) else { return false };
+    id.parse::<u64>().is_ok() && ms.parse::<u64>().is_ok()
+}
+
+async fn store_image(dir: &std::path::Path, name: &str, data: &[u8]) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(dir).await?;
+    let tmp = dir.join(uuid::Uuid::new_v4().to_string());
+    let result = async {
+        tokio::fs::write(&tmp, data).await?;
+        tokio::fs::rename(&tmp, dir.join(name)).await
+    }.await;
+    if result.is_err() { let _ = tokio::fs::remove_file(tmp).await; }
+    result
+}
+
+async fn load_row(pool: &PgPool, part_id: i64, dir: Option<&std::path::Path>) -> Result<Option<PartImageRow>, AppError> {
     let row = sqlx::query_as::<_, PartImageRow>(
         "SELECT part_id, status, mime, width, height, source_url, source, data, checked_at, updated_at \
          FROM part_images WHERE part_id = $1",
@@ -70,7 +93,21 @@ async fn load_row(pool: &PgPool, part_id: i64) -> Result<Option<PartImageRow>, A
     .bind(part_id)
     .fetch_optional(pool)
     .await?;
-    Ok(row)
+    let Some(mut row) = row else { return Ok(None) };
+    if row.status == "ok" && row.source == "jlc" && row.data.is_empty() {
+        if let (Some(dir), Some(name)) = (dir, cache_name(part_id, &row.updated_at)) {
+            if let Ok(bytes) = tokio::fs::read(dir.join(name)).await {
+                if !bytes.is_empty() && bytes.len() <= MAX_IMAGE_BYTES {
+                    row.data = bytes;
+                    return Ok(Some(row));
+                }
+            }
+        }
+        sqlx::query("DELETE FROM part_images WHERE part_id=$1 AND source='jlc' AND updated_at=$2 AND octet_length(data)=0")
+            .bind(part_id).bind(row.updated_at).execute(pool).await?;
+        return Ok(None);
+    }
+    Ok(Some(row))
 }
 
 async fn upsert_row(
@@ -83,8 +120,16 @@ async fn upsert_row(
     source_url: &str,
     source: &str,
     data: &[u8],
+    dir: Option<&std::path::Path>,
 ) -> Result<(), AppError> {
     let now = now_iso();
+    let mut payload = data;
+    if let (Some(dir), Some(name)) = (dir, cache_name(part_id, &now)) {
+        match store_image(dir, &name, data).await {
+            Ok(()) => payload = &[],
+            Err(e) => tracing::warn!("图片缓存写入失败，回退到数据库：{e}"),
+        }
+    }
     sqlx::query(
         "INSERT INTO part_images (part_id, status, mime, width, height, source_url, source, data, checked_at, updated_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
@@ -100,7 +145,7 @@ async fn upsert_row(
     .bind(height)
     .bind(source_url)
     .bind(source)
-    .bind(data)
+    .bind(payload)
     .bind(&now)
     .bind(&now)
     .execute(pool)
@@ -222,7 +267,7 @@ async fn download_image(
 /// 返回 `Ok(None)` 表示确实没有图片（或无外网抓取权限）。
 pub async fn get_or_fetch(
     client: &reqwest::Client,
-    image_fetch: bool,
+    cfg: &crate::config::Config,
     pool: &PgPool,
     part_id: i64,
 ) -> Result<Option<ImageData>, AppError> {
@@ -234,7 +279,8 @@ pub async fn get_or_fetch(
         ));
     };
     drop(conn);
-    let cached = load_row(pool, part_id).await?;
+    let dir = cfg.image_cache_dir.as_deref();
+    let cached = load_row(pool, part_id, dir).await?;
     if let Some(row) = cached.as_ref().filter(|r| r.status == "ok") {
         if row.source == "upload" || core.in_library != 0 {
             return Ok(cached.map(|r| ImageData { mime:r.mime, data:r.data }));
@@ -242,39 +288,45 @@ pub async fn get_or_fetch(
     }
     // 工程专用记录可能与已入库物料 ID 不同。仅按精确料号或同厂同型号同封装借图。
     if core.in_library == 0 {
-        let shared: Option<(String,Vec<u8>)> = sqlx::query_as(
-            "SELECT i.mime,i.data FROM parts p JOIN part_images i ON p.id=i.part_id
+        let shared: Option<i64> = sqlx::query_scalar(
+            "SELECT i.part_id FROM parts p JOIN part_images i ON p.id=i.part_id
              WHERE NOT EXISTS(SELECT FROM parts WHERE id=$5 AND resource_match IS NOT NULL) AND p.in_library=1 AND i.status='ok' AND i.source='jlc' AND
              ((upper($1) ~ '^C[0-9]+$' AND upper(p.supplier_part)=upper($1)) OR
               ($1='' AND $2<>'' AND $3<>'' AND p.mpn=$2 AND p.manufacturer=$3 AND p.package=$4))
              ORDER BY i.updated_at DESC LIMIT 1")
             .bind(core.supplier_part.trim()).bind(&core.mpn).bind(&core.manufacturer).bind(&core.package).bind(part_id)
             .fetch_optional(pool).await?;
-        if let Some((mime,data)) = shared {return Ok(Some(ImageData {mime,data}));}
+        if let Some(id) = shared {
+            if let Some(row) = load_row(pool, id, dir).await? {
+                if row.status == "ok" && row.source == "jlc" {
+                    return Ok(Some(ImageData { mime: row.mime, data: row.data }));
+                }
+            }
+        }
     }
     if let Some(row) = cached {
         if row.is_fresh(Utc::now()) {
             return Ok((row.status == "ok").then_some(ImageData { mime: row.mime, data: row.data }));
         }
     }
-    if !image_fetch {
+    if !cfg.image_fetch {
         return Ok(None);
     }
 
     let resource = match super::resources::resolve(pool,client,part_id,true,false).await {
         Ok(m)=>m,
-        Err(_)=>{upsert_row(pool,part_id,"error","",None,None,"","jlc",&[]).await?;return Ok(None);}
+        Err(_)=>{upsert_row(pool,part_id,"error","",None,None,"","jlc",&[],None).await?;return Ok(None);}
     };
     let Some(code)=resource.code else {return Ok(None)};
     let mut url=resource.candidates.iter().find(|item|item.code==code).and_then(|c|c.image.clone());
     if url.is_none() {
         let Ok(items)=search(client,&code).await else {
-            upsert_row(pool,part_id,"error","",None,None,"","jlc",&[]).await?;return Ok(None);
+            upsert_row(pool,part_id,"error","",None,None,"","jlc",&[],None).await?;return Ok(None);
         };
         url=items.iter().find(|item|item["componentCode"]==code).and_then(image_url_from_item);
     }
     let Some(url)=url else {
-        upsert_row(pool,part_id,"none","",None,None,"","jlc",&[]).await?;return Ok(None);
+        upsert_row(pool,part_id,"none","",None,None,"","jlc",&[],None).await?;return Ok(None);
     };
     match download_image(client, &url).await {
         Ok((mime, data)) => {
@@ -289,12 +341,13 @@ pub async fn get_or_fetch(
                 &url,
                 "jlc",
                 &data,
+                dir,
             )
             .await?;
             Ok(Some(ImageData { mime, data }))
         }
         Err(_) => {
-            upsert_row(pool, part_id, "error", "", None, None, "", "jlc", &[]).await?;
+            upsert_row(pool, part_id, "error", "", None, None, "", "jlc", &[], None).await?;
             Ok(None)
         }
     }
@@ -342,6 +395,7 @@ pub async fn save_uploaded(
         "",
         "upload",
         data,
+        None,
     )
     .await?;
     let mut conn = pool.acquire().await?;
@@ -374,6 +428,16 @@ pub async fn clear(pool: &PgPool, part_id: i64) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn external_image_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = cache_name(7, &now_iso()).unwrap();
+        assert!(is_cache_file(&name));
+        assert!(!is_cache_file("manual.img"));
+        store_image(dir.path(), &name, b"image").await.unwrap();
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), b"image");
+    }
 
     #[test]
     fn detects_lcsc_part_numbers() {

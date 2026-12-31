@@ -30,12 +30,25 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       locale={zhCN}
       theme={{
         token: {
-          colorPrimary: '#2563eb',
+          colorPrimary: '#006e91',
+          colorInfo: '#006e91',
+          colorLink: '#006e91',
+          colorText: '#112b40',
+          colorTextSecondary: '#51697b',
+          colorBorder: '#c6d6e1',
+          colorBgLayout: 'transparent',
+          fontFamily: 'inherit',
           borderRadius: 8,
           fontSize: 14,
         },
         components: {
-          Table: { headerBg: '#f8fafc' },
+          Table: { headerBg: '#edf5f9', rowHoverBg: '#effbff' },
+          Button: { primaryShadow: '0 3px 8px #006e9126' },
+          Menu: {
+            itemColor: '#bdd1de', horizontalItemHoverColor: '#fff',
+            horizontalItemSelectedColor: '#66efff', horizontalItemSelectedBg: '#31cde216',
+            activeBarHeight: 3,
+          },
         },
       }}
     >

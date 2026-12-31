@@ -1,0 +1,8 @@
+#!/bin/sh
+flag="${TRIM_PKGVAR:?}/enabled"
+case "$1" in
+  start) touch "$flag" ;;
+  stop) rm -f "$flag" ;;
+  status) test -f "$flag" || exit 3 ;;
+  *) exit 1 ;;
+esac

@@ -176,7 +176,7 @@ async fn kicad(
             "不支持的 KiCad 路径",
         ));
     };
-    let root = s.cfg.data_dir.join("easyeda");
+    let root = &s.cfg.model_cache_dir;
     let local = root.join(format!("kicad-{dir}-{file}"));
     let _slot = s.model_slots.acquire().await.unwrap();
     let data = if let Ok(data) = fs::read(&local).await {

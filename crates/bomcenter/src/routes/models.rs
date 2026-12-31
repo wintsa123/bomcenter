@@ -84,7 +84,7 @@ pub async fn get(
             "工程中没有该料号",
         ));
     }
-    let dir = state.cfg.data_dir.join("easyeda");
+    let dir = &state.cfg.model_cache_dir;
     let path = dir.join(format!("{code}.obj"));
     let data = match fs::read(&path).await {
         Ok(bytes) => bytes,

@@ -12,13 +12,14 @@
   gap: 10px;
   padding: 14px 16px;
   background: #fff;
-  border: 1px solid #e5e9f0;
+  border: 1px solid var(--line);
+  box-shadow: var(--surface-shadow);
   border-radius: 12px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .project-card:hover {
-  border-color: #cbd5e1;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  border-color: #64c4d9;
+  box-shadow: 0 6px 16px #006e911a;
 }
 .project-card-head {
   display: flex;
@@ -39,7 +40,7 @@
   white-space: nowrap;
 }
 .project-card-name:hover {
-  color: #2563eb;
+  color: var(--accent);
 }
 .project-source-tag {
   flex: 0 0 auto;
@@ -74,7 +75,7 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #f8fafc;
+  background: linear-gradient(115deg, #eaf7fb, #f2f6fb);
 }
 .project-card-stat {
   display: flex;
@@ -83,20 +84,20 @@
   min-width: 0;
 }
 .project-card-stat .k {
-  color: #94a3b8;
+  color: #60778b;
   font-size: 11px;
   line-height: 16px;
 }
 .project-card-stat .v {
-  color: #0f172a;
-  font-size: 15px;
+  color: #094c6a;
+  font-size: 18px;
   font-weight: 600;
   line-height: 22px;
   font-variant-numeric: tabular-nums;
 }
 .project-card-file {
   overflow: hidden;
-  color: #94a3b8;
+  color: #60778b;
   font-size: 12px;
   line-height: 18px;
   text-overflow: ellipsis;
@@ -117,7 +118,7 @@
   min-width: 0;
 }
 .project-card-updated {
-  color: #94a3b8;
+  color: #60778b;
   font-size: 12px;
 }
 .project-card-consumed {
@@ -161,7 +162,7 @@
   text-decoration: none;
 }
 .back-link:hover {
-  color: #2563eb;
+  color: var(--accent);
 }
 .project-detail-head {
   margin-bottom: 10px;
@@ -179,7 +180,7 @@
   cursor: pointer;
 }
 .project-head-title-row .page-title.clickable:hover {
-  color: #2563eb;
+  color: var(--accent);
 }
 .project-head-title-row .page-title.project-head-name {
   flex: 0 1 auto;
@@ -233,7 +234,7 @@
   user-select: none;
 }
 .bom-group-head:hover {
-  color: #2563eb;
+  color: var(--accent);
 }
 .bom-group-head .anticon {
   font-size: 11px;
@@ -268,7 +269,7 @@
 .bom-other-usage {
   display: inline-block;
   margin-top: 2px;
-  color: #2563eb;
+  color: var(--accent);
   font-size: 12px;
   line-height: 18px;
   cursor: help;
@@ -323,7 +324,7 @@
   font-weight: 600;
 }
 .project-assets-sub {
-  color: #94a3b8;
+  color: #60778b;
   font-size: 12px;
 }
 .project-assets-empty {
@@ -332,7 +333,7 @@
   border: 1px dashed #d8dee9;
   border-radius: 10px;
   background: #fbfcfe;
-  color: #94a3b8;
+  color: #60778b;
   font-size: 12px;
   line-height: 1.6;
 }
@@ -376,8 +377,8 @@
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .asset-card:hover {
-  border-color: #cbd5e1;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  border-color: #64c4d9;
+  box-shadow: 0 6px 16px #006e911a;
 }
 .asset-thumb {
   background: #f8fafc;
@@ -415,14 +416,14 @@
   white-space: nowrap;
 }
 .asset-sub {
-  color: #94a3b8;
+  color: #60778b;
   font-size: 12px;
   line-height: 16px;
   overflow-wrap: anywhere;
 }
 .asset-download {
   align-self: flex-start;
-  color: #2563eb;
+  color: var(--accent);
   font-size: 12px;
   line-height: 18px;
   text-decoration: none;
@@ -480,7 +481,8 @@
 /* ---------- AG Grid 统一 BOM 明细（0.3.0） ---------- */
 .bom-grid-panel {
   margin-bottom: 16px;
-  border: 1px solid #e5e9f0;
+  border: 1px solid var(--line);
+  box-shadow: var(--surface-shadow);
   border-radius: 12px;
   background: #fff;
   overflow: hidden;
@@ -498,7 +500,11 @@
 .bom-shortage-text {
   color: #b91c1c;
 }
-.bom-grid-wrap {
+.bom-grid-wrap.ag-theme-quartz {
+  --ag-active-color: var(--accent);
+  --ag-header-background-color: #edf5f9;
+  --ag-row-hover-color: #effbff;
+  --ag-border-color: var(--line);
   width: 100%;
   height: 62vh;
   min-height: 320px;
@@ -569,12 +575,6 @@
 .bom-qty-cell {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-}
-.bom-pending-tag {
-  margin-inline-end: 0;
-  font-size: 11px;
-  line-height: 16px;
-  padding-inline: 4px;
 }
 .bom-available-cell {
   display: flex;
@@ -713,7 +713,7 @@
   background: #f1f5f9;
 }
 .project-card { position:relative; cursor:pointer; user-select:none; -webkit-touch-callout:none; }
-.project-card.dragging { z-index:10; cursor:grabbing; border-color:#2563eb; box-shadow:0 14px 32px #123d7929; }
+.project-card.dragging { z-index:10; cursor:grabbing; border-color:var(--accent); box-shadow:0 14px 32px #123d7929; }
 .project-card-actions { gap:6px; }
 .bom-grid-wrap :is(.ag-cell,.ag-header-cell)[col-id]:is([col-id="qty"],[col-id="designators"],[col-id="stock"]),
 .bom-grid-wrap :is([col-id="qty"],[col-id="designators"],[col-id="stock"]) :is(.ag-header-cell-label,.ag-cell-wrapper,.bom-available-cell) {

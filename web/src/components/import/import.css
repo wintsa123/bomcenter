@@ -23,7 +23,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #2563eb;
+  color: var(--accent);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -69,7 +69,7 @@
 }
 
 .import-hint-inline {
-  color: #94a3b8;
+  color: #60778b;
   font-size: 12px;
   font-weight: 400;
 }
@@ -244,7 +244,7 @@
 }
 .import-asset-sub {
   padding: 0 8px 8px;
-  color: #94a3b8;
+  color: #60778b;
   font-size: 11px;
   line-height: 16px;
   overflow-wrap: anywhere;
