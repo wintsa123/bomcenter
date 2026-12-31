@@ -1,8 +1,8 @@
 # BOM 配件库 —— 纯部署用 Compose 配置（离线场景）
 #
-# 本文件不包含 build 段，要求镜像 bomcenter:0.4.7 已存在于本机（docker load -i 导入）。
+# 本文件不包含 build 段，要求镜像 bomcenter:0.4.8 已存在于本机（docker load -i 导入）。
 # 典型流程：
-#   docker load -i bomcenter-0.4.7-image.tar.gz
+#   docker load -i bomcenter-0.4.8-image.tar.gz
 #   docker compose -f docker-compose.yml up -d
 # scripts/build-docker.sh 会把本文件复制为 dist/docker-compose.yml（并把 image 固定为
 # bomcenter:<VERSION>，VERSION 取自仓库根目录的 VERSION 文件）。
@@ -28,8 +28,8 @@ services:
       retries: 30
     restart: unless-stopped
   bomcenter:
-    # 可用环境变量覆盖镜像名，例如 BOMCENTER_IMAGE=registry.example.com/bomcenter:0.4.7
-    image: ${BOMCENTER_IMAGE:-bomcenter:0.4.7}
+    # 可用环境变量覆盖镜像名，例如 BOMCENTER_IMAGE=registry.example.com/bomcenter:0.4.8
+    image: ${BOMCENTER_IMAGE:-bomcenter:0.4.8}
     depends_on:
       db:
         condition: service_healthy
@@ -49,9 +49,9 @@ services:
       BOM_MODEL_PROXY: ${BOM_MODEL_PROXY:-}
       BOM_MAX_UPLOAD_MB: "32"
       BOM_STAGING_TTL_SECS: "86400"
-      # 0.4.7：物料图片抓取（默认开启；离线 / 内网可设 "0" 关闭，只使用上传图片与缓存）
+      # 0.4.8：物料图片抓取（默认开启；离线 / 内网可设 "0" 关闭，只使用上传图片与缓存）
       # BOM_IMAGE_FETCH: "0"
-      # 0.4.7（可选）：外部 KiCad 11+ 命令行转换器，用于 OrCAD/PADS/DipTrace/CADSTAR/LTspice 等
+      # 0.4.8（可选）：外部 KiCad 11+ 命令行转换器，用于 OrCAD/PADS/DipTrace/CADSTAR/LTspice 等
       # 工程格式；需把宿主机 kicad-cli 挂载进容器并设好权限，例如：
       #   - /opt/kicad/bin/kicad-cli:/opt/kicad/bin/kicad-cli:ro
       # BOM_KICAD_CLI: /opt/kicad/bin/kicad-cli

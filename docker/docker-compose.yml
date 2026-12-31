@@ -39,7 +39,7 @@ services:
       #   NPM_REGISTRY: https://registry.npmmirror.com
       #   CARGO_REGISTRY: sparse+https://rsproxy.cn/index/
       #   RUNTIME_IMAGE: m.daocloud.io/gcr.io/distroless/cc-debian12   # 拉不动 gcr.io 时的镜像站
-    image: bomcenter:0.4.7
+    image: bomcenter:0.4.8
     depends_on:
       db:
         condition: service_healthy

@@ -33,3 +33,4 @@
 .pcb-pin-list { margin-top:6px }
 .pcb-pin-list button { display:grid; grid-template-columns:26px 1fr 1.4fr; width:100%; gap:6px; border:none; border-top:1px solid #ffffff20; padding:5px; cursor:pointer; text-align:left; font:inherit; color:inherit; background:transparent }
 .pcb-pin-list button:is(:hover,.selected) { color:#fff475; background:#ffffff18 }
+.pcb-legend { font-size:12px; background:#122e39; color:white; padding:2px 8px; border-radius:4px }

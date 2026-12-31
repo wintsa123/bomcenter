@@ -1,3 +1,4 @@
+import { ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons';
 import FullToggle from './FullToggle';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Image, Modal, Space, Spin } from 'antd';
@@ -86,9 +87,9 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
   return <div className="pcb-inspect">
     <div className="pcb-tools">
       <Space size={4}>
-        <Button size="small" onClick={()=>zoom(.8)}>−</Button>
+        <Button size="small" title="缩小" aria-label="缩小" icon={<ZoomOutOutlined/>} onClick={()=>zoom(.8)} />
         <Button size="small" onClick={()=>setView(initial)}>复位</Button>
-        <Button size="small" onClick={()=>zoom(1.25)}>＋</Button>
+        <Button size="small" title="放大" aria-label="放大" icon={<ZoomInOutlined/>} onClick={()=>zoom(1.25)} />
         <span>{Math.round(view.zoom*100)}%</span>
       </Space>
       {Object.entries(layers).map(([key,label]) => <Checkbox key={key} checked={visible(+key)}
@@ -145,6 +146,15 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
                 </text>}
               </g>;
             })}
+            {/* 在焊盘上方描出同网走线，包括被隐藏的铜层。保留底下的鼠标命中区域。 */}
+            {active?.net && selected(active.net) && <g className="pcb-route" pointerEvents="none" strokeLinecap="round">
+              {m.traces?.map(([x1,y1,x2,y2,,layer],i) => {
+                if (m.trace_nets?.[i]!==active.net || !(layer===1 || layer===2 || layer>=15)) return null;
+                return <line key={i} data-layer={layer} x1={x1} y1={y1} x2={x2} y2={y2}
+                  vectorEffect="non-scaling-stroke" strokeWidth={2}
+                  stroke={layer===1?'#fff475':layer===2?'#39f6ff':'#ff91ec'}/>;
+              })}
+            </g>}
             {visible(3) && m.components.map((p,i)=> visible(p.side==='bottom'?2:1) && <text key={i}
               {...hit(p.designator,'',unit,p.designator)} className="pcb-ref" fill="#f0f8ff" fontSize=".72"
               stroke="#132f3f" strokeWidth=".16" paintOrder="stroke"
@@ -169,6 +179,7 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
     </div>
     <div className="pcb-status" aria-live="polite">
       {active ? <><b>{active.label}</b>　{pinName}　{active.net || (component && active.index==null ? '元件' : '无网络')} {offsets.length>1 && ` · 第 ${active.unit+1} 块`}</> : '悬停查看引脚与网络，点击锁定高亮 · 滚轮缩放，拖动平移'}
+      {active?.net && !isolated && <span className="pcb-legend">跨层高亮 · 黄 顶层 / 青 底层 / 粉 内层</span>}
       {locked && <Button type="link" size="small" onClick={()=>setLocked(undefined)}>取消锁定</Button>}
     </div>
   </div>;

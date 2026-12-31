@@ -9,7 +9,6 @@ import {
   Empty,
   Input,
   Pagination,
-  Popconfirm,
   Select,
   Skeleton,
   Space,
@@ -173,22 +172,8 @@ function PartCard({ selected, projects, onSelect, part, onOpen, onEdit, onAdjust
             />
           </Tooltip>
           <Tooltip title="删除物料">
-            <Popconfirm
-              title="删除物料"
-              description={`确定删除「${partDisplayName(part)}」吗？将清零库存，保留工程 BOM、图片和流水。`}
-              okText="删除"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => onDelete(part)}
-            >
-              <Button
-                type="text"
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                aria-label={`删除 ${partDisplayName(part)}`}
-              />
-            </Popconfirm>
+            <Button type="text" size="small" danger icon={<DeleteOutlined />}
+              onClick={() => onDelete(part)} aria-label={`删除 ${partDisplayName(part)}`} />
           </Tooltip>
       </footer>
     </article>
@@ -200,7 +185,7 @@ function PartCard({ selected, projects, onSelect, part, onOpen, onEdit, onAdjust
 // ---------------------------------------------------------------------------
 
 export default function PartsPage() {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
   const [source, setSource] = useState<string>();
 
@@ -340,6 +325,21 @@ export default function PartsPage() {
     onError: error => message.error(errorMessage(error)),
     onSettled: () => { setSelectedIds([]); invalidateData(); },
   });
+
+  const confirmRemoval = (parts: Part[]) => {
+    const target = parts.length === 1 ? `「${partDisplayName(parts[0])}」` : `${parts.length} 种物料`;
+    const count = formatCount(parts.reduce((sum, part) => sum + part.stock_qty, 0));
+    modal.confirm({
+      centered: true,
+      title: `从物料库删除${target}？`,
+      content: `将清零共 ${count} 件库存，保留工程 BOM、图片和流水。`,
+      okText: '确认删除',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      autoFocusButton: 'cancel',
+      onOk: () => batchRemoval.mutateAsync(parts),
+    });
+  };
 
   // ---- 交互 ----
   const openCreateForm = () => {
@@ -617,13 +617,9 @@ export default function PartsPage() {
             onChange={e => setSelectedIds(e.target.checked ? rows.map(p => p.id) : [])}>
             全选本页
           </Checkbox>
-          <Popconfirm title={`从物料库删除 ${selected.length} 种物料？`}
-            description={`将清零共 ${formatCount(selected.reduce((n,p) => n+p.stock_qty,0))} 件库存，保留工程 BOM、图片和流水。`}
-            okText="确认删除" cancelText="取消" okButtonProps={{ danger: true }}
-            onConfirm={() => batchRemoval.mutate(selected)}>
-            <Button danger size="small" disabled={partsQuery.isPlaceholderData}
-              loading={batchRemoval.isPending} icon={<DeleteOutlined />}>批量删除（{selected.length}）</Button>
-          </Popconfirm>
+          <Button danger size="small" disabled={partsQuery.isPlaceholderData}
+            loading={batchRemoval.isPending} icon={<DeleteOutlined />}
+            onClick={() => confirmRemoval(selected)}>批量删除（{selected.length}）</Button>
         <span className="muted">
           共 {formatCount(total)} 条
           {activeCategoryName ? ` · 分类：${activeCategoryName}` : ''}
@@ -668,7 +664,7 @@ export default function PartsPage() {
               onOpen={openDrawer}
               onEdit={openEditForm}
               onAdjust={openAdjust}
-              onDelete={part => batchRemoval.mutate([part])}
+              onDelete={part => confirmRemoval([part])}
             />
           ))}
         </div>
