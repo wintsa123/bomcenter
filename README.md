@@ -27,14 +27,12 @@ BOM 配件库是一个自托管的电子元器件库存与工程管理工具。�
 
 ## 快速开始
 
-安装 Docker 后，在可信内网的主机上运行以下命令。已有仓库副本时，也可以使用 [Docker Compose](#部署与维护)。
+在安装了 Git 和 Docker Compose v2 的主机上运行以下命令，直接构建当前版本。已有仓库副本时，从项目根目录执行最后一行即可。
 
 ```bash
-docker run -d --name bomcenter \
-  -p 18086:8080 \
-  -v bomcenter_bomcenter-data:/data \
-  --restart unless-stopped \
-  wintsa/bomcenter:latest
+git clone https://github.com/wintsa123/bomcenter.git
+cd bomcenter
+docker compose -f docker/docker-compose.yml up -d --build
 ```
 
 打开 **[http://localhost:18086](http://localhost:18086)**。部署在 NAS 上时，将 `localhost` 换成 NAS 的局域网地址。
@@ -153,14 +151,16 @@ docker run -d --name bomcenter \
 
 ## 部署与维护
 
-在仓库根目录使用 Docker Compose v2，选择一种方式启动。两种配置使用相同的容器名、端口和数据卷。
+使用预构建镜像前，请在 [Docker Hub 标签列表](https://hub.docker.com/r/wintsa/bomcenter/tags) 确认目标版本可用。源码构建和镜像部署共用容器名、端口和数据卷，选择一种方式即可。
 
 ```bash
-# 拉取 Docker Hub 上的固定版本
+# 从仓库根目录拉取固定版本
 docker compose -f docker/docker-compose.hub.yml up -d
 
-# 或直接构建当前源码
-docker compose -f docker/docker-compose.yml up -d --build
+# 或者不克隆仓库，直接运行已发布的镜像
+docker run -d --name bomcenter -p 18086:8080 \
+  -v bomcenter_bomcenter-data:/data \
+  --restart unless-stopped wintsa/bomcenter:0.3.0
 ```
 
 | 服务地址 | 数据卷 | 容器用户 | 健康检查 |
