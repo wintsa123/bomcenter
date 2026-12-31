@@ -902,7 +902,8 @@ export default function SettingsPage() {
           className="settings-tabs"
           activeKey={activeKey}
           onChange={setActiveKey}
-          items={[
+          animated={false}
+          items={useMemo(() => [
             {
               key: 'general',
               label: (
@@ -961,7 +962,7 @@ export default function SettingsPage() {
               ),
               children: <AttributesPanel />,
             },
-          ]}
+          ], [])}
         />
       </div>
     </>

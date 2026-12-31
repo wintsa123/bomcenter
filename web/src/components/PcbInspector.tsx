@@ -30,6 +30,7 @@ export default function PcbInspector({projectId, asset, onClose, items}: Props) 
 }
 
 type Hit = { label:string; net:string; unit:number; ref?:string; index?:number };
+const routeColor = (layer:number) => layer===1?'#fff475':layer===2?'#39f6ff':'#ff91ec';
 const initial = {zoom:1,x:0,y:0};
 
 function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
@@ -146,19 +147,25 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
                 </text>}
               </g>;
             })}
-            {/* 在焊盘上方描出同网走线，包括被隐藏的铜层。保留底下的鼠标命中区域。 */}
-            {active?.net && selected(active.net) && <g className="pcb-route" pointerEvents="none" strokeLinecap="round">
-              {m.traces?.map(([x1,y1,x2,y2,,layer],i) => {
-                if (m.trace_nets?.[i]!==active.net || !(layer===1 || layer===2 || layer>=15)) return null;
-                return <line key={i} data-layer={layer} x1={x1} y1={y1} x2={x2} y2={y2}
-                  vectorEffect="non-scaling-stroke" strokeWidth={2}
-                  stroke={layer===1?'#fff475':layer===2?'#39f6ff':'#ff91ec'}/>;
-              })}
-            </g>}
             {visible(3) && m.components.map((p,i)=> visible(p.side==='bottom'?2:1) && <text key={i}
               {...hit(p.designator,'',unit,p.designator)} className="pcb-ref" fill="#f0f8ff" fontSize=".72"
               stroke="#132f3f" strokeWidth=".16" paintOrder="stroke"
               transform={`translate(${p.x} ${p.y}) scale(1 -1)`}>{p.designator}</text>)}
+            {/* 部分电源网络完全由铺铜连接。按实际填充区高亮，避空区仍保持透明。 */}
+            {active?.net && selected(active.net) && <g className="pcb-route" pointerEvents="none" strokeLinecap="round">
+              <g opacity={.72} fillRule="evenodd" strokeLinejoin="round">
+                {m.zones?.map(([layer,net,path],i) => net===active.net && (
+                  <path key={i} d={path} data-layer={layer} fill={routeColor(layer)} fillOpacity={.26}
+                    stroke={routeColor(layer)} strokeWidth={1.6} vectorEffect="non-scaling-stroke"/>
+                ))}
+              </g>
+              {m.traces?.map(([x1,y1,x2,y2,,layer],i) => {
+                if (m.trace_nets?.[i]!==active.net || !(layer===1 || layer===2 || layer>=15)) return null;
+                return <line key={i} data-layer={layer} x1={x1} y1={y1} x2={x2} y2={y2}
+                  vectorEffect="non-scaling-stroke" strokeWidth={3}
+                  stroke={routeColor(layer)}/>;
+              })}
+            </g>}
           </g>;
         })}
       </g>
@@ -179,7 +186,7 @@ function Layout({model:m,items}:{model:Board3dModel;items:BomItem[]}) {
     </div>
     <div className="pcb-status" aria-live="polite">
       {active ? <><b>{active.label}</b>　{pinName}　{active.net || (component && active.index==null ? '元件' : '无网络')} {offsets.length>1 && ` · 第 ${active.unit+1} 块`}</> : '悬停查看引脚与网络，点击锁定高亮 · 滚轮缩放，拖动平移'}
-      {active?.net && !isolated && <span className="pcb-legend">跨层高亮 · 黄 顶层 / 青 底层 / 粉 内层</span>}
+      {active?.net && !isolated && <span className="pcb-legend">走线与铺铜 · 黄 顶层 / 青 底层 / 粉 内层</span>}
       {locked && <Button type="link" size="small" onClick={()=>setLocked(undefined)}>取消锁定</Button>}
     </div>
   </div>;

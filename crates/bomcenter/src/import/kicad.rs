@@ -747,24 +747,53 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
         let mut traces = Vec::new();
         let mut trace_nets = Vec::new();
         let mut layers = std::collections::BTreeMap::new();
+        let mut copper_layer = |item: &SExpr| -> Option<u8> {
+            let name = item.child("layer")?.atom_at(1)?;
+            match name {
+                "F.Cu" => Some(1),
+                "B.Cu" => Some(2),
+                _ => {
+                    let i = name.strip_prefix("In")?.strip_suffix(".Cu")?.parse::<u8>().ok()?;
+                    if !(1..=32).contains(&i) { return None; }
+                    layers.entry(i + 14).or_insert_with(|| name.to_owned());
+                    Some(i + 14)
+                }
+            }
+        };
         for line in root.children("segment") {
             let (Some(a),Some(b))=(line.child("start"),line.child("end")) else {continue};
-            let Some(name)=line.child("layer").and_then(|v|v.atom_at(1)) else {continue};
-            let layer = match name {
-                "F.Cu"=>1,"B.Cu"=>2,
-                _=>{
-                    let Some(i)=name.strip_prefix("In").and_then(|v|v.strip_suffix(".Cu"))
-                        .and_then(|v|v.parse::<u8>().ok()).filter(|i|*i<=32) else {continue};
-                    layers.insert(i+14,name);
-                    i+14
-                }
-            };
+            let Some(layer) = copper_layer(line) else { continue };
             let width=line.child("width").and_then(|v|v.f64_at(1)).unwrap_or(0.15);
             if let (Some(x1),Some(y1),Some(x2),Some(y2))=(a.f64_at(1),a.f64_at(2),b.f64_at(1),b.f64_at(2)){
                 traces.push([x1-x,top-y1,x2-x,top-y2,width,layer as f64]);
                 trace_nets.push(net_name(line));
             }
         }
+        // 仅使用已填充铜区，设计边界可能包含实际避空或禁止布铜的部分。
+        let mut zones = Vec::new();
+        for zone in root.children("zone") {
+            let net = zone.child("net_name").and_then(|v| v.atom_at(1))
+                .map(str::to_owned).unwrap_or_else(|| net_name(zone));
+            for fill in zone.children("filled_polygon") {
+                use std::fmt::Write;
+                let Some(layer) = copper_layer(fill).or_else(|| copper_layer(zone)) else { continue };
+                let Some(pts) = fill.child("pts") else { continue };
+                let mut path = String::new();
+                let mut count = 0;
+                for xy in pts.children("xy") {
+                    let (Some(u), Some(v)) = (xy.f64_at(1), xy.f64_at(2)) else { count = 0; break };
+                    if !u.is_finite() || !v.is_finite() { count = 0; break; }
+                    let cmd = if count == 0 { 'M' } else { 'L' };
+                    write!(path, "{cmd}{:.4} {:.4}", u - x, top - v).unwrap();
+                    count += 1;
+                }
+                if count >= 3 {
+                    path.push('Z');
+                    zones.push((layer, net.clone(), path));
+                }
+            }
+        }
+        value["zones"] = serde_json::json!(zones);
         for c in value["components"].as_array_mut().into_iter().flatten() {
             if let Some((fx,fy,model))=models.get(c["designator"].as_str().unwrap_or("")) {
                 c["cad"]=model.clone();
@@ -1252,6 +1281,19 @@ mod tests {
         // 焊盘包围盒：(2.7*2 + 1.2) x (1.9*2 + 0.6) = 6.6 x 4.4
         assert!((u1m["width"].as_f64().unwrap() - 6.6).abs() < 0.01);
         assert!((u1m["height"].as_f64().unwrap() - 4.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn only_filled_copper_is_exported_for_highlighting() {
+        let pcb = PCB.replace("(version 20241229)", r#"
+            (zone (net_name "VDD") (layer "In2.Cu")
+              (polygon (pts (xy 0 0) (xy 12 0) (xy 12 10)))
+              (filled_polygon (pts (xy 1 2) (xy 3 4) (xy 1 5))))
+        "#);
+        let model = parse_kicad_pcb(&pcb).unwrap().board_model.unwrap();
+        assert_eq!(model["zones"], serde_json::json!([
+            [16, "VDD", "M1.0000 8.0000L3.0000 6.0000L1.0000 5.0000Z"]
+        ]));
     }
 
     #[test]

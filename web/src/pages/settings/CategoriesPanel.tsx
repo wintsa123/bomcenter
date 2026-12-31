@@ -3,7 +3,6 @@ import {
   Alert,
   App as AntApp,
   Button,
-  Popconfirm,
   Space,
   Table,
   Typography,
@@ -19,7 +18,7 @@ import { settingsApi } from './settingsApi';
 const { Text } = Typography;
 
 export default function CategoriesPanel() {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const queryClient = useQueryClient();
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Category | null>(null);
@@ -105,18 +104,15 @@ export default function CategoriesPanel() {
           >
             编辑
           </Button>
-          <Popconfirm
-            title={`删除分类「${record.name}」？`}
-            description="删除前需先清空或迁移该分类下的物料；仍有物料时无法删除。"
-            okText="删除"
-            cancelText="取消"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => handleDelete(record)}
-          >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
+          <Button type="link" size="small" danger icon={<DeleteOutlined />}
+            onClick={() => modal.confirm({
+              centered: true, title: `删除分类「${record.name}」？`,
+              content: '删除前需先清空或迁移该分类下的物料。仍有物料时无法删除。',
+              okText: '删除', cancelText: '取消', okButtonProps: { danger: true },
+              onOk: () => handleDelete(record),
+            })}>
+            删除
+          </Button>
         </Space>
       ),
     },
