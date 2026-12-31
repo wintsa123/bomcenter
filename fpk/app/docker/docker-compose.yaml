@@ -1,0 +1,42 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: bomcenter
+      POSTGRES_USER: bomcenter
+      POSTGRES_PASSWORD: 3ae5c7927d5e1b1032dbdcc2da3cc5236a89f94ec3a2924d0da6a40d7c770ac3
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bomcenter -d bomcenter"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+  bomcenter:
+    image: wintsa/bomcenter:0.5.0
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "18086:8080"
+    volumes:
+      - bomcenter-data:/data
+    environment:
+      DATABASE_URL: postgresql://bomcenter:3ae5c7927d5e1b1032dbdcc2da3cc5236a89f94ec3a2924d0da6a40d7c770ac3@db:5432/bomcenter
+      BOM_BIND: "0.0.0.0:8080"
+      BOM_DATA_DIR: /data
+      BOM_IMAGE_CACHE_DIR: /data/images
+      BOM_MODEL_CACHE_DIR: /data/models
+      BOM_WEB_DIR: /app/www
+      BOM_LOG: info
+      BOM_MODEL_FETCH: "1"
+      BOM_MAX_UPLOAD_MB: "32"
+      BOM_STAGING_TTL_SECS: "86400"
+      TZ: Asia/Shanghai
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+volumes:
+  postgres-data:
+  bomcenter-data:
