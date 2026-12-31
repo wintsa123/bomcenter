@@ -1,3 +1,6 @@
+import { AG_GRID_LOCALE_ZH_CN } from '@ag-grid-community/locale';
+import { choiceFilter } from './ChoiceFilter';
+import FullToggle from '../../components/FullToggle';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -5,7 +8,6 @@ import {
   Button,
   Empty,
   Modal,
-  Popconfirm,
   Result,
   Space,
   Spin,
@@ -249,6 +251,13 @@ export default function ProjectDetailPage() {
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [viewer3dOpen, setViewer3dOpen] = useState(false);
   const [libraryItems, setLibraryItems] = useState<{ items: BomItem[]; single: boolean }>();
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    if (!full) return;
+    const exit = (e:KeyboardEvent) => { if (e.key === 'Escape') setFull(false); };
+    window.addEventListener('keydown',exit);
+    return () => window.removeEventListener('keydown',exit);
+  },[full]);
   const gridRef = useRef<AgGridReact<BomItem>>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
@@ -460,7 +469,7 @@ export default function ProjectDetailPage() {
         colId: 'category',
         width: 110,
         minWidth: 90,
-        filter: 'agTextColumnFilter',
+        filter: choiceFilter,
         valueGetter: (params) => params.data?.part.category_name || '未分类',
         cellRenderer: (params: ICellRendererParams<BomItem>) => (
           <Tag color="blue">{params.value}</Tag>
@@ -471,7 +480,7 @@ export default function ProjectDetailPage() {
         colId: 'package',
         width: 110,
         minWidth: 80,
-        filter: 'agTextColumnFilter',
+        filter: choiceFilter,
         valueGetter: (params) => params.data?.part.package || '',
         cellRenderer: (params: ICellRendererParams<BomItem>) =>
           params.value ? (
@@ -485,7 +494,7 @@ export default function ProjectDetailPage() {
         colId: 'manufacturer',
         width: 120,
         minWidth: 90,
-        filter: 'agTextColumnFilter',
+        filter: choiceFilter,
         valueGetter: (params) => params.data?.part.manufacturer || '',
         cellRenderer: (params: ICellRendererParams<BomItem>) =>
           params.value ? <span>{params.value}</span> : <span className="muted">—</span>,
@@ -587,7 +596,7 @@ export default function ProjectDetailPage() {
         colId: 'assembly',
         width: 90,
         minWidth: 70,
-        filter: 'agTextColumnFilter',
+        filter: choiceFilter,
         valueGetter: (params) => (params.data?.assembly ?? '').trim(),
         cellRenderer: (params: ICellRendererParams<BomItem>) =>
           params.value ? <span>{params.value}</span> : <span className="muted">—</span>,
@@ -598,7 +607,7 @@ export default function ProjectDetailPage() {
         colId: 'confirm_status',
         width: 110,
         minWidth: 90,
-        filter: 'agTextColumnFilter',
+        filter: choiceFilter,
         valueGetter: (params) => (params.data?.confirm_status ?? '').trim(),
         cellRenderer: (params: ICellRendererParams<BomItem>) =>
           params.value ? <Tag>{params.value}</Tag> : <span className="muted">—</span>,
@@ -934,24 +943,12 @@ export default function ProjectDetailPage() {
           <Button icon={<DownloadOutlined />} onClick={handleExport}>
             导出 CSV
           </Button>
-          <Popconfirm
-            title="删除工程？"
-            description={deleteProjectDescription}
-            okText="删除"
-            cancelText="取消"
-            okButtonProps={{ danger: true }}
-            onConfirm={async () => {
-              try {
-                await deleteProjectMutation.mutateAsync();
-              } catch {
-                // 错误已在 onError 中提示
-              }
-            }}
-          >
-            <Button danger icon={<DeleteOutlined />} loading={deleteProjectMutation.isPending}>
-              删除工程
-            </Button>
-          </Popconfirm>
+          <Button danger icon={<DeleteOutlined />} loading={deleteProjectMutation.isPending}
+            onClick={() => modal.confirm({
+              title: `删除工程「${project.name}」？`, content: deleteProjectDescription,
+              centered:true, okText:'删除', cancelText:'取消', okButtonProps:{danger:true},
+              onOk: () => deleteProjectMutation.mutateAsync(),
+            })}>删除工程</Button>
         </Space>
       </div>
 
@@ -976,15 +973,6 @@ export default function ProjectDetailPage() {
           }
         />
       )}
-      {!isConsumed && project.shortage_count > 0 && (
-        <Alert
-          className="project-alert"
-          type="warning"
-          showIcon
-          message={`缺料 ${formatCount(project.shortage_count)} 行：库存不足；可到物料库查看，装配扣减时会校验库存。`}
-        />
-      )}
-
       <Tabs key={project.id} defaultActiveKey={assets.length ? 'assets' : 'bom'} items={[
         { key: 'assets', label: '原理图 / PCB', children: assets.length ? (
           <div className="panel project-assets-panel">
@@ -992,32 +980,21 @@ export default function ProjectDetailPage() {
           </div>
         ) : <Empty description="当前工程没有原理图或 PCB 预览图" /> },
         { key: 'bom', label: 'BOM 清单', children: <>
-          <div className="bom-stats">
-            <span className="bom-stat">
-              物料数 <b>{formatCount(project.part_count)}</b>
-            </span>
-            <span className="bom-stat">
-              总数量 <b>{formatCount(project.total_qty)}</b>
-            </span>
-            <span className="bom-stat">
-              分类数 <b>{formatCount(project.category_count)}</b>
-            </span>
-            {project.shortage_count > 0 && !isConsumed && (
-              <span className="bom-stat is-shortage">
-                缺料 <b>{formatCount(project.shortage_count)}</b> 行
-              </span>
-            )}
-          </div>
-
           {items.length === 0 ? (
             <div className="panel bom-empty">
               <Empty description="请通过「导入更新」加载 BOM 明细" />
             </div>
           ) : (
-            <div className="bom-grid-panel">
+            <div className={full ? 'bom-grid-panel is-full' : 'bom-grid-panel'}>
+              <div className="bom-grid-toolbar">
+                <Button type="text" size="small" onClick={()=>gridRef.current?.api.setFilterModel(null)}>清除全部筛选</Button>
+                <FullToggle full={full} toggle={()=>setFull(!full)} />
+              </div>
               <div className="bom-grid-wrap ag-theme-quartz">
                 <AgGridReact<BomItem>
                   ref={gridRef}
+                  localeText={AG_GRID_LOCALE_ZH_CN}
+                  enableFilterHandlers
                   rowData={items}
                   columnDefs={columnDefs}
                   defaultColDef={defaultColDef}
@@ -1115,14 +1092,13 @@ export default function ProjectDetailPage() {
           </Suspense>
         )}
       </Modal>
-      <AddToLibraryModal
-        open={!!libraryItems}
+      {libraryItems && <AddToLibraryModal open
         projectId={projectId}
-        items={libraryItems?.items ?? []}
-        single={libraryItems?.single}
+        items={libraryItems.items}
+        single={libraryItems.single}
         onClose={() => setLibraryItems(undefined)}
         onDone={() => setLibraryItems(undefined)}
-      />
+      />}
 
       {contextMenu && (
         <div

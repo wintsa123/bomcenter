@@ -21,3 +21,16 @@ pub async fn test_pool() -> PgPool {
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     pool
 }
+
+pub async fn authenticated(state: bomcenter::state::AppState) -> axum::Router {
+    use axum::{extract::Request, http::header, middleware::{from_fn, Next}};
+    let key = uuid::Uuid::new_v4().to_string();
+    let hash = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+    sqlx::query("INSERT INTO admin_sessions VALUES($1,now()+interval '1 hour')")
+        .bind(hash.as_ref()).execute(&state.db).await.unwrap();
+    let cookie = header::HeaderValue::from_str(&format!("bom_session={key}")).unwrap();
+    bomcenter::build_app(state).layer(from_fn(move |mut req:Request, next:Next| {
+        req.headers_mut().insert(header::COOKIE, cookie.clone());
+        next.run(req)
+    }))
+}

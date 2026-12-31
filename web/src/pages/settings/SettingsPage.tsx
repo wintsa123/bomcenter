@@ -1,3 +1,4 @@
+import { AccountForm } from '../../components/Account';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
@@ -885,14 +886,14 @@ export default function SettingsPage() {
               children: <GeneralPanel onOpenMcp={() => setActiveKey('mcp')} />,
             },
             {
-              key: 'images',
-              label: '图片缓存',
-              children: <CachePanel />,
+              key: 'account',
+              label: '账号',
+              children: <div className="settings-panel-inner"><AccountForm /></div>,
             },
             {
-              key: 'models',
-              label: '3D 模型缓存',
-              children: <CachePanel models />,
+              key: 'cache',
+              label: '缓存',
+              children: <><CachePanel /><CachePanel models /></>,
             },
             {
               key: 'mcp',

@@ -5,7 +5,6 @@
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
-use bomcenter::build_app;
 use bomcenter::config::Config;
 mod common;
 use bomcenter::state::AppState;
@@ -74,7 +73,7 @@ async fn setup() -> TestApp {
     let state = AppState::new(cfg, pool);
     TestApp {
         _tmp: tmp,
-        app: build_app(state),
+        app: common::authenticated(state).await,
     }
 }
 
@@ -2586,4 +2585,30 @@ async fn csv_export() {
     let r = app.get("/api/projects/999999/export.csv").await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.error_code(), "PROJECT_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn admin_session_and_order_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config::for_tests(tmp.path().join("data"), tmp.path().join("web"));
+    let app = bomcenter::build_app(AppState::new(cfg, common::test_pool().await));
+    let call = |uri: &str, cookie: &str, body: Option<Value>| {
+        let request = Request::builder().uri(uri)
+            .method(if body.is_some() { Method::POST } else { Method::GET })
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookie)
+            .body(Body::from(body.map(|v|v.to_string()).unwrap_or_default())).unwrap();
+        app.clone().oneshot(request)
+    };
+    assert_eq!(call("/api/projects","",None).await.unwrap().status(),401);
+    let login = json!({"username":"admin","password":"admin"});
+    let response = call("/api/auth/login","",Some(login.clone())).await.unwrap();
+    assert_eq!(response.status(),204);
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    assert_eq!(call("/api/projects",cookie,None).await.unwrap().status(),200);
+    assert_eq!(call("/api/projects/order",cookie,Some(json!([1,1]))).await.unwrap().status(),409);
+    let change = json!({"password":"admin","new_password":"temporary-test-password"});
+    assert_eq!(call("/api/auth/password",cookie,Some(change)).await.unwrap().status(),204);
+    assert_eq!(call("/api/projects",cookie,None).await.unwrap().status(),401);
+    assert_eq!(call("/api/auth/login","",Some(login)).await.unwrap().status(),401);
 }

@@ -87,7 +87,7 @@ cat > "$DIST/README-Docker.md" <<'EOF'
    curl -fsS http://127.0.0.1:18086/api/health
    ```
 
-4. 浏览器访问 `http://<宿主机 IP>:18086/`。
+4. 浏览器访问 `http://<宿主机 IP>:18086/`。首次登录使用 `admin/admin`，请立即到「设置 → 账号」修改密码。
 
 ## 修改端口 / 升级 / 卸载
 

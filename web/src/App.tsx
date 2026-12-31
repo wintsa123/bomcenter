@@ -1,3 +1,4 @@
+import { Logout } from './components/Account';
 import { useEffect, useState } from 'react';
 import { Layout, Menu, Typography } from 'antd';
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -63,6 +64,7 @@ export default function App() {
             selectedKeys={[selectedNavKey(location.pathname)]}
             items={navItems}
           />
+          <Logout />
         </Header>
         <Content className="app-content">
           <div className="page-wrap">

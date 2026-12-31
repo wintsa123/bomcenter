@@ -313,3 +313,5 @@ body {
     width: 100%;
   }
 }
+.login-page { min-height:100dvh; display:grid; place-items:center; padding:20px; background:#f1f5fb }
+.login-page .ant-card { box-shadow:0 12px 38px #15346910 }

@@ -80,7 +80,7 @@ pub async fn list_projects(
     conn: &mut PgConnection,
 ) -> Result<Vec<ProjectSummary>, AppError> {
     let sql = format!(
-        "{PROJECT_SUMMARY_SELECT} GROUP BY pr.id ORDER BY pr.updated_at DESC, pr.id DESC"
+        "{PROJECT_SUMMARY_SELECT} GROUP BY pr.id ORDER BY pr.sort_order ASC NULLS FIRST, pr.updated_at DESC, pr.id DESC"
     );
     let rows: Vec<ProjectSummaryRow> = sqlx::query_as(&sql).fetch_all(&mut *conn).await?;
     let mut projects: Vec<ProjectSummary> = rows.into_iter().map(ProjectSummary::from).collect();

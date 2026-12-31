@@ -1,3 +1,4 @@
+import FullToggle from './FullToggle';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Image, Modal, Space, Spin } from 'antd';
 import { useQuery } from '@tanstack/react-query';
@@ -8,6 +9,7 @@ import './pcb-inspector.css';
 type Props = { projectId: number; asset: ProjectAssetMeta; onClose: () => void };
 
 export default function PcbInspector({projectId, asset, onClose}: Props) {
+  const [full,setFull] = useState(false);
   const {data, isLoading} = useQuery({
     queryKey: ['pcb-inspect',projectId,asset.id],
     queryFn: () => apiGet<Board3dModel>(`projects/${projectId}/board3d`),
@@ -16,8 +18,9 @@ export default function PcbInspector({projectId, asset, onClose}: Props) {
   const board = boards.find(b => b.doc_uuid && b.doc_uuid === asset.doc_uuid)
     ?? boards.find(b => !b.doc_uuid && b.name === asset.name);
   const src = projectAssetUrl(projectId,asset.id);
-  return <Modal open width="96vw" style={{top:16}} footer={null} onCancel={onClose}
-    title={<Space>{asset.name}<a style={{fontSize:13}} href={src} target="_blank" rel="noreferrer">查看原图</a></Space>}>
+  return <Modal open width={full ? '100vw' : '96vw'} className={full ? 'pcb-full' : ''}
+    style={{top:full ? 0 : 16}} footer={null} onCancel={onClose}
+    title={<Space wrap>{asset.name}<FullToggle full={full} toggle={()=>setFull(!full)} /><a style={{fontSize:13}} href={src} target="_blank" rel="noreferrer">查看原图</a></Space>}>
     {isLoading ? <Spin/> : board?.pins ? <Layout model={board}/> : <>
       <Alert type="info" message="此图没有引脚数据。重新导入嘉立创专业版工程可更新布线。"/>
       <Image src={src} alt={asset.name} style={{maxHeight:'68vh',objectFit:'contain'}}/>

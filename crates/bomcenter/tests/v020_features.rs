@@ -5,7 +5,6 @@
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
-use bomcenter::build_app;
 use bomcenter::config::Config;
 mod common;
 use bomcenter::state::AppState;
@@ -64,7 +63,7 @@ async fn setup() -> TestApp {
     let state = AppState::new(cfg, pool);
     TestApp {
         _tmp: tmp,
-        app: build_app(state),
+        app: common::authenticated(state).await,
     }
 }
 

@@ -4,6 +4,17 @@
 请求与响应均为 JSON（导入预览上传为 `multipart/form-data`），UTF-8 编码。
 前端与后端同源，无需 CORS。
 
+## 管理员登录
+
+除 `GET /api/health` 和登录接口外，业务 API 均需携带登录 Cookie。MCP 继续使用独立令牌。
+
+| 方法 | 路径 | 用法 |
+| --- | --- | --- |
+| POST | `/api/auth/login` | 提交 `{"username":"admin","password":"admin"}`，首次登录后请修改密码。成功返回 204 并设置有效期 7 天的 HttpOnly Cookie |
+| GET | `/api/auth/session` | 已登录返回 204，未登录返回 401 |
+| POST | `/api/auth/password` | 提交 `password` 和 `new_password`。新密码至少 8 个字符，最多 256 字节。成功后所有会话失效 |
+| POST | `/api/auth/logout` | 退出当前会话，返回 204 |
+
 ## 错误格式
 
 非 2xx 响应统一为：
@@ -314,7 +325,8 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/projects` | 返回 **`ProjectSummary[]` 数组**（不是 `{items}`），按 `updated_at desc, id desc` |
+| GET | `/api/projects` | 返回 **`ProjectSummary[]` 数组**（不是 `{items}`），按手动顺序返回，尚未排序的新工程按更新时间倒序置顶 |
+| POST | `/api/projects/order` | 提交全部工程编号数组，例如 `[3,1,2]`。成功返回 204，编号重复、遗漏或不存在时返回 409 |
 | POST | `/api/projects` | `{name, description?, status?}` → `201 ProjectSummary`；`source_type=manual`；`status` 缺省 `active`；名称 trim 非空、≤100、不区分大小写唯一，否则 `409 PROJECT_NAME_EXISTS`（`details.existing_project_id`） |
 | GET | `/api/projects/{id}` | `{project: ProjectSummary, items: BomItem[], assets: ProjectAssetMeta[]}`，按分类顺序、位号自然排序；不存在 `404 PROJECT_NOT_FOUND` |
 | PATCH | `/api/projects/{id}` | `{name?, description?}` → `ProjectSummary` |

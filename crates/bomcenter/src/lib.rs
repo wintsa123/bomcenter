@@ -19,7 +19,7 @@ use axum::routing::get;
 use axum::Router;
 
 pub fn build_app(state: AppState) -> Router {
-    let api = routes::api_router();
+    let api = routes::api_router(state.clone());
     let full = Router::new()
         .nest("/api", api)
         .merge(routes::mcp::router())

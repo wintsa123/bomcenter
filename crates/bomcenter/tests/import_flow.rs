@@ -5,7 +5,6 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use bomcenter::api_types::{ImportCommitResponse, PreviewResponse};
-use bomcenter::build_app;
 use bomcenter::config::Config;
 mod common;
 use bomcenter::import::staging::{self, StagedData};
@@ -40,7 +39,7 @@ impl TestEnv {
         std::fs::create_dir_all(cfg.data_dir.join("staging")).unwrap();
         let pool = common::test_pool().await;
         let state = AppState::new(cfg.clone(), pool.clone());
-        let app = build_app(state);
+        let app = common::authenticated(state).await;
         Self {
             _dir: dir,
             cfg,

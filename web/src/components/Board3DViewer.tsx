@@ -26,7 +26,6 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [packages, setPackages] = useState<PackageMeshes>({});
   const [online, setOnline] = useState<PackageMeshes>({});
-  const [fetching, setFetching] = useState(false);
   const [models, setModels] = useState<Board3dModel[]>([]);
   const [selected, setSelected] = useState(0);
   const model = models[selected];
@@ -42,7 +41,6 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
     let cancelled = false;
     const controller = new AbortController();
     setOnline({});
-    setFetching(false);
     setModels([]);
     setLoading(true);
     setError(null);
@@ -52,10 +50,7 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
         if (cancelled) return;
         setSelected(0);
         const boards = [data, ...(data.other_boards ?? [])];
-        setModels(boards);
-        setLoading(false);
         const components = boards.flatMap(b => b.components);
-        setFetching(true);
         const result = await downloadMeshes(projectId, components, controller.signal);
         if (cancelled) return;
         if (components.some(p => p.package && !/^PRESS-/i.test(p.package) && !result[meshKey(p)])) {
@@ -64,7 +59,8 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
           setPackages(meshes);
         }
         setOnline(result);
-        setFetching(false);
+        setModels(boards);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -391,8 +387,7 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
             <span>拖动旋转 · 滚轮缩放 · 右键平移</span>
             <span className="muted">
               板 {(model.board.width+dx).toFixed(1)} × {(model.board.height+dy).toFixed(1)} mm · 元件{' '}
-              {model.components.length*copies} 个 · {fetching ? '正在获取在线模型…' :
-                `在线模型 ${model.components.filter(p => online[meshKey(p)]).length*copies} 个`}
+              {model.components.length*copies} 个 · {`在线模型 ${model.components.filter(p => online[meshKey(p)]).length*copies} 个`}
               {Object.keys(packages).length > 0 && ` · STEP ${model.components.filter(p => !online[meshKey(p)] && p.package && packages[p.package]?.positions).length*copies} 个`}
             </span>
             <Button

@@ -204,45 +204,6 @@
 .project-alert .ant-alert-description {
   overflow-wrap: anywhere;
 }
-.bom-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.bom-stat {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 3px 12px;
-  border: 1px solid #e5e9f0;
-  border-radius: 999px;
-  background: #fff;
-  color: #64748b;
-  font-size: 12px;
-  line-height: 22px;
-}
-.bom-stat b {
-  color: #0f172a;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-.bom-stat.is-filtered {
-  border-color: #bfdbfe;
-  background: #eff6ff;
-  color: #1d4ed8;
-}
-.bom-stat.is-filtered b {
-  color: #1d4ed8;
-}
-.bom-stat.is-shortage {
-  border-color: #fecaca;
-  background: #fef2f2;
-  color: #b91c1c;
-}
-.bom-stat.is-shortage b {
-  color: #b91c1c;
-}
 .bom-filter-panel {
   margin-bottom: 12px;
   padding: 12px 14px;
@@ -751,3 +712,13 @@
 .bom-context-menu button:hover {
   background: #f1f5f9;
 }
+.project-card { position:relative; cursor:pointer; user-select:none; -webkit-touch-callout:none; }
+.project-card.dragging { z-index:10; cursor:grabbing; border-color:#2563eb; box-shadow:0 14px 32px #123d7929; }
+.project-card-actions { gap:6px; }
+.bom-grid-wrap :is(.ag-cell,.ag-header-cell)[col-id]:is([col-id="qty"],[col-id="designators"],[col-id="stock"]),
+.bom-grid-wrap :is([col-id="qty"],[col-id="designators"],[col-id="stock"]) :is(.ag-header-cell-label,.ag-cell-wrapper,.bom-available-cell) {
+  justify-content:center; text-align:center;
+}
+.bom-grid-panel.is-full { position:fixed; inset:0; z-index:900; margin:0; border-radius:0; display:flex; flex-direction:column }
+.bom-grid-panel.is-full .bom-grid-wrap { flex:1; min-height:0 }
+body:has(.bom-grid-panel.is-full) { overflow:hidden }

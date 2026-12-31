@@ -8,3 +8,7 @@
 .pcb-layout [data-net]:hover{filter:brightness(1.28)}
 .pcb-status{min-height:38px;color:#425670}
 .pcb-status b{color:#0d61b3}
+.pcb-full.ant-modal { margin:0; max-width:none; padding:0 }
+.pcb-full .ant-modal-content { height:100dvh; display:flex; flex-direction:column; border-radius:0; padding:12px 20px }
+.pcb-full :is(.ant-modal-body,.pcb-inspect) { display:flex; flex-direction:column; flex:1; min-height:0 }
+.pcb-full .pcb-layout { flex:1; min-height:0 }

@@ -20,9 +20,12 @@ use axum::{Json, Router};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/order", post(save_order))
         .route(
             "/projects/{id}",
-            get(get_project).patch(update_project).delete(delete_project),
+            get(get_project)
+                .patch(update_project)
+                .delete(delete_project),
         )
         .route("/projects/{id}/consume", post(consume_project))
         .route("/projects/{id}/unconsume", post(unconsume_project))
@@ -35,7 +38,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-/// GET /api/projects：按 updated_at desc, id desc 返回 JSON 数组。
+/// GET /api/projects：按手动顺序，未排序的工程按更新时间倒序优先 返回 JSON 数组。
 async fn list_projects(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectSummary>>, AppError> {
@@ -131,7 +134,9 @@ async fn component_models(
     let path = state.cfg.data_dir.join("models").join(format!("{id}.json"));
     match tokio::fs::read(path).await {
         Ok(bytes) => Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Json(serde_json::json!({})).into_response()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Json(serde_json::json!({})).into_response())
+        }
         Err(err) => Err(AppError::internal("读取封装库", err)),
     }
 }
@@ -144,8 +149,10 @@ async fn get_board3d(
     let id = repo::query::parse_path_id(&id, "工程")?;
     let json = repo::projects::load_board_model(&state.db, id).await?;
     let mut resp = Response::new(axum::body::Body::from(json));
-    resp.headers_mut()
-        .insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
     Ok(resp.into_response())
 }
 
@@ -157,6 +164,29 @@ async fn add_parts_to_library(
 ) -> Result<Json<AddToLibraryResponse>, AppError> {
     let id = repo::query::parse_path_id(&id, "工程")?;
     let input = parse_json(payload)?;
-    let resp = repo::projects::add_parts_to_library(&state.db, id, &input.items, input.restock).await?;
+    let resp =
+        repo::projects::add_parts_to_library(&state.db, id, &input.items, input.restock).await?;
     Ok(Json(resp))
+}
+
+async fn save_order(
+    State(state): State<AppState>,
+    Json(ids): Json<Vec<i64>>,
+) -> Result<StatusCode, AppError> {
+    let mut tx = state.db.begin().await?;
+    let current: Vec<i64> = sqlx::query_scalar("SELECT id FROM projects ORDER BY id FOR UPDATE")
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    if sorted != current {
+        return Err(AppError::conflict(
+            "PROJECTS_CHANGED",
+            "工程列表已变化，请刷新后重试",
+        ));
+    }
+    sqlx::query("UPDATE projects p SET sort_order=s.pos FROM unnest($1::bigint[]) WITH ORDINALITY AS s(id,pos) WHERE p.id=s.id")
+        .bind(ids).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

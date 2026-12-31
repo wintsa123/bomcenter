@@ -154,10 +154,11 @@ export default function ImportModal({
     setResetEpoch((epoch) => epoch + 1);
   }, [clearRefreshTimer]);
 
-  // 每次 open 变化（打开或关闭）都重置；关闭时还在途的请求由序号/定时器清理失效。
+  // 关闭动画期间保留当前步骤，避免闪回上传页。
   useEffect(() => {
-    resetAll();
-  }, [open, resetAll]);
+    if (open) resetAll();
+    else { clearRefreshTimer(); uploadSeqRef.current++; previewSeqRef.current++; }
+  }, [open, resetAll, clearRefreshTimer]);
 
   // 组件卸载时清理防抖定时器。
   useEffect(() => () => clearRefreshTimer(), [clearRefreshTimer]);

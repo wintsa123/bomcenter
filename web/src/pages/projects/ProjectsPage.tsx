@@ -1,5 +1,8 @@
+import { DndContext, MouseSensor, TouchSensor, KeyboardSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, useSortable, rectSortingStrategy, arrayMove, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { useState } from 'react';
-import { Alert, App, Button, Empty, Popconfirm, Spin, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Empty, Spin, Tag, Tooltip, Typography } from 'antd';
 import {
   InboxOutlined,
   CloudUploadOutlined,
@@ -8,7 +11,7 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
-import { apiDelete, apiGet, errorMessage } from '../../api/client';
+import { apiDelete, apiGet, apiPost, errorMessage } from '../../api/client';
 import type { ProjectSummary } from '../../api/types';
 import { useImportOpener } from '../../importContext';
 import ProjectLibraryImport from '../../components/ProjectLibraryImport';
@@ -33,10 +36,23 @@ function projectStatusBadge(
   return { label: '待装配', color: 'blue' };
 }
 
-export default function ProjectsPage() {
-  const { message } = App.useApp();
-  const queryClient = useQueryClient();
+function SortableCard({ id, children }: { id: number; children: React.ReactNode }) {
   const navigate = useNavigate();
+  const {setNodeRef, listeners, attributes, transform, transition, isDragging} = useSortable({
+    id, transition: {duration: 230, easing: 'cubic-bezier(.2,.8,.2,1)'},
+  });
+  return <div ref={setNodeRef} {...attributes} {...listeners}
+    className={isDragging ? 'project-card dragging' : 'project-card'}
+    style={{ transform: CSS.Translate.toString(transform), transition }}
+    onClick={e => {
+      if (!(e.target as Element).closest('a, .project-card-actions')) navigate(`/projects/${id}`);
+    }}>{children}</div>;
+}
+
+export default function ProjectsPage() {
+  const { message, modal } = App.useApp();
+  const queryClient = useQueryClient();
+
   const { openImport } = useImportOpener();
 
   const [formState, setFormState] = useState<{ open: boolean; project: ProjectSummary | null }>({
@@ -50,6 +66,25 @@ export default function ProjectsPage() {
   });
 
   const projects = projectsQuery.data ?? [];
+  const sensors = useSensors(
+    useSensor(MouseSensor, {activationConstraint:{delay:300,tolerance:6}}),
+    useSensor(TouchSensor, {activationConstraint:{delay:350,tolerance:8}}),
+    useSensor(KeyboardSensor, {coordinateGetter:sortableKeyboardCoordinates}),
+  );
+  const order = useMutation({
+    mutationFn: (ids:number[]) => apiPost('projects/order', ids),
+    onError: error => message.error(errorMessage(error)),
+    onSettled: () => queryClient.invalidateQueries({queryKey:['projects']}),
+  });
+  const reorder = ({active,over}:DragEndEvent) => {
+    if (!over || active.id === over.id || order.isPending) return;
+    const from = projects.findIndex(p => p.id === active.id);
+    const to = projects.findIndex(p => p.id === over.id);
+    if (from < 0 || to < 0) return;
+    const next = arrayMove(projects, from, to);
+    queryClient.setQueryData(['projects'], next);
+    order.mutate(next.map(p => p.id));
+  };
 
   const deleteMutation = useMutation<void, unknown, ProjectSummary>({
     mutationFn: (project) => apiDelete(`projects/${project.id}`),
@@ -83,7 +118,7 @@ export default function ProjectsPage() {
             工程
           </Typography.Title>
           <div className="page-subtitle">
-            可导入 EDA 工程或 BOM 表格，确认实物数量后再入库。
+            点击卡片进入工程，长按拖动排序。
             {projects.length > 0 && ` 当前共 ${formatCount(projects.length)} 个工程。`}
           </div>
         </div>
@@ -116,6 +151,8 @@ export default function ProjectsPage() {
           <Empty description="还没有工程" />
         </div>
       ) : (
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={reorder}>
+        <SortableContext items={projects} strategy={rectSortingStrategy}>
         <div className="project-grid">
           {projects.map((project) => {
             const status = projectStatusBadge(project);
@@ -123,9 +160,10 @@ export default function ProjectsPage() {
               ? '该工程已扣减库存，删除不会自动返还库存，请先撤销扣减。删除后将移除该工程的 BOM 行；物料库中的物料会保留。'
               : '删除后将移除该工程的 BOM 行；物料库中的物料会保留。';
             return (
-              <div className="project-card" key={project.id}>
+              <SortableCard key={project.id} id={project.id}>
                 <div className="project-card-head">
                   <Link
+                    draggable={false}
                     to={`/projects/${project.id}`}
                     className="project-card-name"
                     title={project.name}
@@ -195,18 +233,12 @@ export default function ProjectsPage() {
                       </Tooltip>
                     )}
                   </div>
-                  <div className="project-card-actions">
-                    <Button type="link" size="small" icon={<InboxOutlined />}
+                  <div className="project-card-actions" onMouseDown={e => e.stopPropagation()}
+                    onTouchStart={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+                    <Button type="primary" ghost size="small" icon={<InboxOutlined />}
                       disabled={!project.line_count}
                       onClick={() => setLibraryId(project.id)}>
                       BOM 入库
-                    </Button>
-                    <Button
-                      type="link"
-                      size="small"
-                      onClick={() => navigate(`/projects/${project.id}`)}
-                    >
-                      进入
                     </Button>
                     <Tooltip title="编辑名称与描述">
                       <Button
@@ -217,34 +249,20 @@ export default function ProjectsPage() {
                         aria-label="编辑工程"
                       />
                     </Tooltip>
-                    <Popconfirm
-                      title="删除工程？"
-                      description={deleteDescription}
-                      okText="删除"
-                      cancelText="取消"
-                      okButtonProps={{ danger: true }}
-                      onConfirm={async () => {
-                        try {
-                          await deleteMutation.mutateAsync(project);
-                        } catch {
-                          // 错误已在 onError 中提示
-                        }
-                      }}
-                    >
-                      <Button
-                        type="text"
-                        size="small"
-                        danger
-                        icon={<DeleteOutlined />}
-                        aria-label="删除工程"
-                      />
-                    </Popconfirm>
+                    <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除工程"
+                      onClick={() => modal.confirm({
+                        title: `删除工程「${project.name}」？`, content: deleteDescription,
+                        centered:true, okText:'删除', cancelText:'取消', okButtonProps:{ danger:true },
+                        onOk: () => deleteMutation.mutateAsync(project),
+                      })} />
                   </div>
                 </div>
-              </div>
+              </SortableCard>
             );
           })}
         </div>
+        </SortableContext>
+        </DndContext>
       )}
 
       {formState.project && <ProjectFormModal

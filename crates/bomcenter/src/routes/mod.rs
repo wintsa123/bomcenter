@@ -1,4 +1,5 @@
 //! API 路由装配。各业务模块提供 `router() -> Router<AppState>`。
+mod auth;
 
 pub mod assets;
 pub mod attributes;
@@ -31,9 +32,9 @@ async fn api_not_found() -> impl IntoResponse {
     (StatusCode::NOT_FOUND, Json(body))
 }
 
-pub fn api_router() -> Router<AppState> {
+pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
-        .merge(health::router())
+        .merge(auth::private())
         .merge(categories::router())
         .merge(attributes::router())
         .merge(parts::router())
@@ -44,6 +45,9 @@ pub fn api_router() -> Router<AppState> {
         .merge(import::router())
         .merge(assets::router())
         .merge(settings::router())
+        .route_layer(axum::middleware::from_fn_with_state(state,auth::guard))
+        .merge(health::router())
+        .merge(auth::public())
         .merge(mcp::router())
         .fallback(api_not_found)
 }

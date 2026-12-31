@@ -65,6 +65,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (e) {
     throw new ApiRequestError('无法连接服务，请确认服务已启动', 'NETWORK_ERROR', 0, e);
   }
+  if (res.status === 401 && !path.startsWith("auth/")) window.location.reload();
   if (!res.ok) await parseError(res);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
