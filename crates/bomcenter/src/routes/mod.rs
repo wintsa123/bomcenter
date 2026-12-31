@@ -11,6 +11,7 @@ pub mod items;
 pub mod mcp;
 pub mod parts;
 pub mod projects;
+mod models;
 pub mod settings;
 
 use crate::api_types::{ApiError, ApiErrorBody};

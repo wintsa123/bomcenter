@@ -102,7 +102,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse(&mut self) -> Result<SExpr, AppError> {
+    fn parse(&mut self, depth: usize) -> Result<SExpr, AppError> {
+        if depth > 128 {return Err(AppError::bad_request("INVALID_FILE", "KiCad 嵌套过深"));}
         self.skip_ws();
         if self.pos >= self.bytes.len() {
             return Err(AppError::bad_request("INVALID_FILE", "KiCad 文件内容为空或提前结束"));
@@ -123,7 +124,7 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                         break;
                     }
-                    items.push(self.parse()?);
+                    items.push(self.parse(depth+1)?);
                 }
                 Ok(SExpr::List(items))
             }
@@ -188,7 +189,7 @@ impl<'a> Parser<'a> {
 
 fn parse_root(text: &str) -> Result<SExpr, AppError> {
     let mut parser = Parser::new(text);
-    parser.parse()
+    parser.parse(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -370,6 +371,35 @@ fn empty_parsed_error() -> AppError {
 // ---------------------------------------------------------------------------
 
 /// 解析 `.kicad_sch` 文本。
+pub fn parse_netlist(text: &str) -> Result<EdaParsed, AppError> {
+    let root = parse_root(text)?;
+    let components = root.child("components").ok_or_else(empty_parsed_error)?;
+    let mut rows = Vec::new();
+    for part in components.children("comp") {
+        let field = |name: &str| part.child(name).and_then(|v| v.atom_at(1)).unwrap_or("").to_string();
+        let mut bag = read_properties(part);
+        bag.reference = field("ref");
+        bag.value = field("value");
+        bag.footprint = field("footprint");
+        bag.datasheet = field("datasheet");
+        if skip_instance(part,&bag) || part.children("property").any(|p| matches!(p.child("name").and_then(|n|n.atom_at(1)),Some("dnp" | "exclude_from_bom"))) {continue;}
+        if let Some(fields) = part.child("fields") {
+            for f in fields.children("field") {
+                let value = f.atom_at(2).unwrap_or_default().to_string();
+                match f.child("name").and_then(|n|n.atom_at(1)).unwrap_or("").to_lowercase().as_str() {
+                    "mpn" => bag.mpn = value,
+                    "manufacturer" => bag.manufacturer = value,
+                    "lcsc" | "lcsc part #" | "supplier part" => bag.supplier_part = value,
+                    _ => {}
+                }
+            }
+        }
+        rows.push(row_from_bag(&bag,&bag.reference,None));
+    }
+    if rows.is_empty() {return Err(empty_parsed_error());}
+    Ok(finalize(rows,vec![]))
+}
+
 pub fn parse_kicad_sch(text: &str) -> Result<EdaParsed, AppError> {
     let root = parse_root(text)?;
     if root.head() != Some("kicad_sch") {
@@ -502,7 +532,25 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
     // ---- 元件 ----
     let mut candidates: Vec<PreviewRow> = Vec::new();
     let mut skipped = 0usize;
-    for fp in root.children("footprint") {
+    let nets: std::collections::HashMap<_,_> = root.children("net")
+        .filter_map(|n| Some((n.atom_at(1)?,n.atom_at(2)?))).collect();
+    let net_name = |item:&SExpr| -> String {
+        let Some(net) = item.child("net") else {return String::new()};
+        let id=net.atom_at(1).unwrap_or("");
+        net.atom_at(2).or_else(||nets.get(id).copied())
+            .unwrap_or(if id.parse::<u32>().is_ok() {""} else {id}).to_string()
+    };
+    let mut pads = Vec::new();
+    let mut pins = Vec::new();
+    for via in root.children("via") {
+        if let Some(at)=via.child("at") {
+            let size=via.child("size").and_then(|v|v.f64_at(1)).unwrap_or(0.);
+            let drill=via.child("drill").and_then(|v|v.f64_at(1)).unwrap_or(0.);
+            pads.push([at.f64_at(1).unwrap_or(0.),at.f64_at(2).unwrap_or(0.),size,size,0.,drill,0.]);
+            pins.push((String::new(),String::new(),net_name(via)));
+        }
+    }
+    for fp in root.children("footprint").chain(root.children("module")) {
         let mut bag = read_properties(fp);
         // 封装名（无属性时用作封装字段）
         let fp_name = fp.atom_at(1).unwrap_or("").trim().to_string();
@@ -583,6 +631,11 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
             let ph = pad.child("size").and_then(|s| s.f64_at(2)).unwrap_or(0.0);
             if pw > 0.0 && ph > 0.0 {
                 bounds.extend(px, py, prot - frot, pw, ph);
+                let (s,c)=frot.to_radians().sin_cos();
+                let drill=pad.child("drill").and_then(|v|v.f64_at(1).or_else(||v.f64_at(2))).unwrap_or(0.);
+                let layer=if drill>0. {12.} else if side=="bottom" {2.} else {1.};
+                pads.push([fx+px*c+py*s,fy+py*c-px*s,pw,ph,prot,drill,layer]);
+                pins.push((refdes.clone(),pad.atom_at(1).unwrap_or_default().to_string(),net_name(pad)));
             }
         }
         let value = if bag.value.trim() == "~" {
@@ -667,8 +720,40 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
         return Err(empty_parsed_error());
     }
     let mut parsed = finalize(candidates, Vec::new());
-    if let Some(model) = builder.build() {
-        parsed.board_model = Some(model.to_value());
+    if let Some((model,[x,y])) = builder.build_with_origin(false) {
+        let top = y+model.board.height;
+        let mut value = model.to_value();
+        for p in &mut pads {
+            p[0] -= x;
+            p[1] = top-p[1];
+        }
+        let mut traces = Vec::new();
+        let mut trace_nets = Vec::new();
+        let mut layers = std::collections::BTreeMap::new();
+        for line in root.children("segment") {
+            let (Some(a),Some(b))=(line.child("start"),line.child("end")) else {continue};
+            let Some(name)=line.child("layer").and_then(|v|v.atom_at(1)) else {continue};
+            let layer = match name {
+                "F.Cu"=>1,"B.Cu"=>2,
+                _=>{
+                    let Some(i)=name.strip_prefix("In").and_then(|v|v.strip_suffix(".Cu"))
+                        .and_then(|v|v.parse::<u8>().ok()).filter(|i|*i<=32) else {continue};
+                    layers.insert(i+14,name);
+                    i+14
+                }
+            };
+            let width=line.child("width").and_then(|v|v.f64_at(1)).unwrap_or(0.15);
+            if let (Some(x1),Some(y1),Some(x2),Some(y2))=(a.f64_at(1),a.f64_at(2),b.f64_at(1),b.f64_at(2)){
+                traces.push([x1-x,top-y1,x2-x,top-y2,width,layer as f64]);
+                trace_nets.push(net_name(line));
+            }
+        }
+        value["layers"]=serde_json::json!(layers);
+        value["pads"]=serde_json::json!(pads);
+        value["pins"]=serde_json::json!(pins);
+        value["traces"]=serde_json::json!(traces);
+        value["trace_nets"]=serde_json::json!(trace_nets);
+        parsed.board_model = Some(value);
     }
     if skipped > 0 {
         parsed.warnings.push(crate::import::warning(

@@ -39,7 +39,7 @@ services:
       #   NPM_REGISTRY: https://registry.npmmirror.com
       #   CARGO_REGISTRY: sparse+https://rsproxy.cn/index/
       #   RUNTIME_IMAGE: m.daocloud.io/gcr.io/distroless/cc-debian12   # 拉不动 gcr.io 时的镜像站
-    image: bomcenter:0.4.3
+    image: bomcenter:0.4.4
     depends_on:
       db:
         condition: service_healthy
@@ -55,6 +55,8 @@ services:
       BOM_DATA_DIR: /data
       BOM_WEB_DIR: /app/www
       BOM_LOG: info
+      BOM_MODEL_FETCH: ${BOM_MODEL_FETCH:-1}
+      BOM_MODEL_PROXY: ${BOM_MODEL_PROXY:-}
       # 可选：上传大小上限（MB，默认 32）与导入暂存保留时间（秒，默认 86400）
       BOM_MAX_UPLOAD_MB: "32"
       BOM_STAGING_TTL_SECS: "86400"

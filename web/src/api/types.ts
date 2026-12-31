@@ -377,6 +377,10 @@ export interface AddToLibraryResponse {
 
 /** 工程 PCB 3D 模型（GET /api/projects/{id}/board3d）。单位 mm，原点在板框左下角，x 向右、y 向上。 */
 export interface Board3dComponent {
+  code?: string;
+  model_id?: string;
+  transform?: number[];
+  anchor?: [number,number];
   designator: string;
   x: number;
   y: number;
@@ -392,6 +396,12 @@ export interface Board3dComponent {
 }
 
 export interface Board3dModel {
+  doc_uuid?: string;
+  offsets?: [number, number][];
+  pins?: [string, string, string][];
+  trace_nets?: string[];
+  layers?: Record<number, string>;
+  zones?: [number, string, string][];
   name?: string;
   other_boards?: Board3dModel[];
   /** 中心、宽高、旋转角、孔径、层 */

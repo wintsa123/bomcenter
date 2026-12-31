@@ -610,7 +610,7 @@ export default function PartsPage() {
       </div>
 
       </ConfigProvider>
-      {selected.length > 0 && <div className="parts-result-bar">
+      {selected.length > 0 && <div className="parts-result-bar" role="region" aria-label="已选物料操作">
           <Checkbox checked={selected.length === rows.length}
             indeterminate={selected.length > 0 && selected.length < rows.length}
             disabled={partsQuery.isPlaceholderData || batchRemoval.isPending}
@@ -630,11 +630,7 @@ export default function PartsPage() {
           {rows.length > 0 ? ` · 本页 ${rows.length} 条` : ''}
         </span>
         {partsQuery.isFetching && !partsQuery.isLoading && <Spin size="small" />}
-        {hasActiveFilters && (
-          <Button type="link" size="small" onClick={resetFilters}>
-            清空筛选
-          </Button>
-        )}
+        <Button type="text" size="small" onClick={() => setSelectedIds([])}>取消选择</Button>
       </div>}
 
       {partsQuery.isError && (

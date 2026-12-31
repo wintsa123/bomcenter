@@ -121,7 +121,19 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin: 14px 2px 10px;
+  position: fixed;
+  z-index: 900;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  justify-content: center;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 10px 14px;
+  border: 1px solid #d6deea;
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 6px 26px #17325126;
   min-width: 0;
 }
 .parts-result-title {

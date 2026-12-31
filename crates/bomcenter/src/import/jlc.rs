@@ -349,6 +349,25 @@ fn parse_documents(streams: &[&str]) -> Result<JlcParsed, AppError> {
     let mut parsed = build_jlc_rows(&state);
     parsed.assets = super::schematic::render(streams);
     parsed.board_model = crate::import::jlc_pcb::parse_jlc_board(streams);
+    if let Some(board) = parsed.board_model.as_mut() {
+        let attach = |b: &mut Value| {
+            for c in b["components"].as_array_mut().into_iter().flatten() {
+                let Some(id) = c["device"].take().as_str().map(str::to_lowercase) else {continue};
+                let Some(device) = state.devices.get(&id) else {continue};
+                let attrs = &device.attributes;
+                if let Some(code) = attrs.get("Supplier Part") {
+                    c["code"] = code.to_ascii_uppercase().into();
+                    c["model_id"] = attrs.get("3D Model").and_then(|s|s.split('|').next()).unwrap_or("").into();
+                    if let Some(transform) = attrs.get("3D Model Transform") {
+                        let values: Vec<_> = transform.split(',').take(9).map(|n|n.trim().parse::<f64>().unwrap_or_default()).collect();
+                        if values.len()==9 { c["transform"] = serde_json::json!(values); }
+                    }
+                }
+            }
+        };
+        attach(board);
+        for other in board["other_boards"].as_array_mut().into_iter().flatten() {attach(other);}
+    }
     Ok(parsed)
 }
 
@@ -756,7 +775,7 @@ pub fn truncate_chars(input: &str, max_chars: usize) -> String {
     input.chars().take(max_chars).collect()
 }
 
-fn read_zip_entry<R: IoRead + Seek>(
+pub(super) fn read_zip_entry<R: IoRead + Seek>(
     archive: &mut zip::ZipArchive<R>,
     index: usize,
     budget: &mut u64,

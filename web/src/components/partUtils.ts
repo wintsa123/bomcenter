@@ -80,6 +80,11 @@ export function sourceTypeLabel(type: string | null | undefined): string {
       return 'CADSTAR 原理图';
     case 'cadstar_pcb':
       return 'CADSTAR PCB';
+    case 'fritzing': return 'Fritzing 工程';
+    case 'ipc2581': return 'IPC-2581';
+    case 'kicad_net': return 'KiCad 网表';
+    case 'pads_net': return 'PADS 网表';
+    case 'protel_net': return 'Protel 网表';
     case 'geda_sch':
       return 'gEDA 原理图';
     case 'kicad_legacy':

@@ -5,13 +5,10 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { apiGet, errorMessage } from '../api/client';
+import { downloadMeshes, meshKey, placeOnline, type MeshData } from './easyedaMesh';
 import type { Board3dModel } from '../api/types';
 
-type PackageMeshes = Record<string, {
-  positions: number[];
-  indices: number[];
-  colors: [number, number, number, number][];
-}>;
+type PackageMeshes = Record<string, MeshData>;
 
 export interface Board3DViewerProps {
   projectId: number;
@@ -28,9 +25,13 @@ type View = 'angled' | 'front' | 'back';
 export default function Board3DViewer({ projectId, height = '56vh' }: Board3DViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [packages, setPackages] = useState<PackageMeshes>({});
+  const [online, setOnline] = useState<PackageMeshes>({});
+  const [fetching, setFetching] = useState(false);
   const [models, setModels] = useState<Board3dModel[]>([]);
   const [selected, setSelected] = useState(0);
   const model = models[selected];
+  const copies = model?.offsets?.length ?? 1;
+  const [dx,dy] = model?.offsets?.[copies-1] ?? [0,0];
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -39,19 +40,31 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
   // 1) 拉取模型
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    setOnline({});
+    setFetching(false);
     setModels([]);
     setLoading(true);
     setError(null);
-    Promise.all([
-      apiGet<Board3dModel>(`projects/${projectId}/board3d`),
-      apiGet<PackageMeshes>(`projects/${projectId}/models`).catch(() => ({})),
-    ]).then(([data, meshes]) => {
-        if (!cancelled) {
+    setPackages({});
+    apiGet<Board3dModel>(`projects/${projectId}/board3d`)
+      .then(async data => {
+        if (cancelled) return;
+        setSelected(0);
+        const boards = [data, ...(data.other_boards ?? [])];
+        setModels(boards);
+        setLoading(false);
+        const components = boards.flatMap(b => b.components);
+        setFetching(true);
+        const result = await downloadMeshes(projectId, components, controller.signal);
+        if (cancelled) return;
+        if (components.some(p => p.package && !/^PRESS-/i.test(p.package) && !result[meshKey(p)])) {
+          const meshes = await apiGet<PackageMeshes>(`projects/${projectId}/models`).catch(() => ({}));
+          if (cancelled) return;
           setPackages(meshes);
-          setSelected(0);
-          setModels([data, ...(data.other_boards ?? [])]);
-          setLoading(false);
         }
+        setOnline(result);
+        setFetching(false);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -62,6 +75,7 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [projectId, reloadKey]);
 
@@ -86,11 +100,11 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
     scene.background = new THREE.Color('#e3e9f0');
     scene.add(new THREE.HemisphereLight(0xffffff, 0xdbeafe, 1.25));
     const { outline, width, height, thickness } = model.board;
-    const radius = Math.hypot(width, height);
+    const radius = Math.hypot(width+dx, height+dy);
     for (const side of [1, -1]) {
       const light = new THREE.DirectionalLight(0xfff8ed, 1.8);
-      light.target.position.set(width/2,height/2,0);
-      light.position.set(width/2 - radius*.45, height/2 + radius*.55, side*radius);
+      light.target.position.set((width+dx)/2,(height+dy)/2,0);
+      light.position.set((width+dx)/2 - radius*.45, (height+dy)/2 + radius*.55, side*radius);
       light.castShadow = true;
       light.shadow.mapSize.set(1536,1536);
       light.shadow.normalBias = .045;
@@ -174,15 +188,15 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
     board.addGroup(half,half,1-faces.materialIndex);
     pcb.add(new THREE.Mesh(board,[...caps,new THREE.MeshStandardMaterial({color:'#bc9d62'})]));
 
-    // 每种 STEP 封装只上传一份几何，拼板和重复料号共享实例。
+    // 每种在线或 STEP 封装只上传一份几何，拼板和重复料号共享实例。
     const detailed = new Map<string, THREE.InstancedMesh>();
     const counts = new Map<string, number>();
     for (const p of model.components) {
-      if (p.package && packages[p.package]?.positions)
-        counts.set(p.package, (counts.get(p.package) ?? 0) + 1);
+      const key = online[meshKey(p)] ? meshKey(p) : p.package;
+      if (key && (online[key] || packages[key]?.positions)) counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     for (const [name, count] of counts) {
-      const { positions, indices, colors } = packages[name];
+      const { positions, indices, colors } = online[name] ?? packages[name];
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       geometry.setIndex(indices);
@@ -228,6 +242,11 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       const a=THREE.MathUtils.degToRad(p.rotation);
       const side=p.side==='bottom' ? -1 : 1;
       const base=side===1 ? thickness : 0;
+      const remote = online[meshKey(p)] && detailed.get(meshKey(p));
+      if (remote) {
+        placeOnline(remote,p,base,side);
+        continue;
+      }
       const step = detailed.get(p.package ?? '');
       if (step) {
         pose.position.set(p.x,p.y,base);
@@ -271,7 +290,12 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
     // 旋转相机时装配本身不变。
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
-    const bounds = new THREE.Box3().setFromObject(pcb);
+    for (const [x,y] of model.offsets?.slice(1) ?? []) {
+      const copy = pcb.clone();
+      copy.position.set(x,y,0);
+      scene.add(copy);
+    }
+    const bounds = new THREE.Box3().setFromObject(scene);
     const center = bounds.getCenter(new THREE.Vector3());
     const span = bounds.getSize(new THREE.Vector3()).length();
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, span * 8);
@@ -315,7 +339,7 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       controls.removeEventListener('change', render);
       controls.dispose();
       for (const cap of caps) cap.map?.dispose();
-      for (const mesh of [parts,metal,barrels,...detailed.values()]) mesh.dispose();
+      scene.traverse(obj => { if (obj instanceof THREE.InstancedMesh) obj.dispose(); });
       pcb.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
@@ -326,7 +350,7 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [model, packages]);
+  }, [model, packages, online, dx, dy]);
 
 
   return (
@@ -366,10 +390,10 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
             </div>
             <span>拖动旋转 · 滚轮缩放 · 右键平移</span>
             <span className="muted">
-              板 {model.board.width.toFixed(1)} × {model.board.height.toFixed(1)} mm · 元件{' '}
-              {model.components.length} 个 · {Object.keys(packages).length
-                ? `${model.components.filter(p => p.package && packages[p.package]?.positions).length} 个 STEP 实例`
-                : '按封装估算'}
+              板 {(model.board.width+dx).toFixed(1)} × {(model.board.height+dy).toFixed(1)} mm · 元件{' '}
+              {model.components.length*copies} 个 · {fetching ? '正在获取在线模型…' :
+                `在线模型 ${model.components.filter(p => online[meshKey(p)]).length*copies} 个`}
+              {Object.keys(packages).length > 0 && ` · STEP ${model.components.filter(p => !online[meshKey(p)] && p.package && packages[p.package]?.positions).length*copies} 个`}
             </span>
             <Button
               size="small"

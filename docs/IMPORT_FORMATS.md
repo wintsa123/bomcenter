@@ -17,6 +17,9 @@
 | `.esch` / `.esch2` | 单文本文件 | 直接按记录流解析（整页文件或多文档流均可） |
 | `.eprj3` | 上传的 ZIP 文件夹 | 扫描 `*.esch2` 按记录流解析（best-effort） |
 | `.eprj` / `.eprj2` | SQLite 文件头 `SQLite format 3\0` | **不支持**，返回 `415 UNSUPPORTED_EPRJ2`；请在嘉立创 EDA 专业版中另存/导出为 `.epro2` |
+| Fritzing | `.fz`、`.fzz` | 提取器件清单 |
+| IPC-2581、KiCad 网表 | XML 或 KiCad S 表达式网表 | 提取器件清单 |
+| PADS、Protel 网表 | `.net`、`.tel`、`.ascnet` | 提取器件清单 |
 | KiCad `.kicad_pcb` | 扩展名或文本内容以 `(kicad_pcb` 开头 | 原生解析封装/焊盘/属性，并提取 Edge.Cuts 板框生成 PCB 3D 模型（详见 3.4） |
 | KiCad `.kicad_sch` | 扩展名或文本内容以 `(kicad_sch` 开头 | 原生解析 symbol 的 Reference/Value/Footprint/MPN 等属性（无 3D） |
 | KiCad 工程 `.zip` | ZIP 内同时有 `.kicad_pcb`/`.kicad_sch` | 优先原理图 BOM，叠加 PCB 3D 模型（无原理图时用 PCB BOM） |

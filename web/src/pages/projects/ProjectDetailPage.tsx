@@ -985,7 +985,12 @@ export default function ProjectDetailPage() {
         />
       )}
 
-      <Tabs key={project.id} defaultActiveKey="bom" items={[
+      <Tabs key={project.id} defaultActiveKey={assets.length ? 'assets' : 'bom'} items={[
+        { key: 'assets', label: '原理图 / PCB', children: assets.length ? (
+          <div className="panel project-assets-panel">
+            <AssetGallery interactive={project.has_board_model} projectId={project.id} assets={assets} />
+          </div>
+        ) : <Empty description="当前工程没有原理图或 PCB 预览图" /> },
         { key: 'bom', label: 'BOM 清单', children: <>
           <div className="bom-stats">
             <span className="bom-stat">
@@ -1033,11 +1038,6 @@ export default function ProjectDetailPage() {
             </div>
           )}
         </> },
-        { key: 'assets', label: '原理图 / PCB', children: assets.length ? (
-          <div className="panel project-assets-panel">
-            <AssetGallery projectId={project.id} assets={assets} />
-          </div>
-        ) : <Empty description="当前工程没有原理图或 PCB 预览图" /> },
       ]} />
 
       <Modal

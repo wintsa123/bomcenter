@@ -57,8 +57,12 @@ fn render(m: &Value) -> Option<Vec<u8>> {
     let board = &m["board"];
     let w = board["width"].as_f64()?;
     let h = board["height"].as_f64()?;
+    let offsets = m["offsets"].as_array();
+    let last = offsets.and_then(|a| a.last());
+    let w = w + last.and_then(|p|p[0].as_f64()).unwrap_or(0.);
+    let h = h + last.and_then(|p|p[1].as_f64()).unwrap_or(0.);
     let mut svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{}" height="{}"><g transform="translate(0 {h}) scale(1 -1)"><polygon fill="#125941" points=""##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{}" height="{}"><g transform="translate(0 {h}) scale(1 -1)"><g id="unit"><polygon fill="#125941" points=""##,
         w * 20.,
         h * 20.
     );
@@ -125,6 +129,10 @@ fn render(m: &Value) -> Option<Vec<u8>> {
             .take(20)
             .collect();
         write!(svg,r##"<text x="{}" y="{}" transform="scale(1 -1)" text-anchor="middle" fill="white" font-family="sans-serif" font-size=".65">{label}</text>"##,c["x"].as_f64()?,-c["y"].as_f64()?).ok()?;
+    }
+    svg.push_str("</g>");
+    for offset in offsets.into_iter().flatten().skip(1) {
+        write!(svg,r##"<use href="#unit" x="{}" y="{}"/>"##,offset[0].as_f64()?,offset[1].as_f64()?).ok()?;
     }
     svg.push_str("</g></svg>");
     (svg.len() <= MAX_ASSET_BYTES).then(|| svg.into_bytes())

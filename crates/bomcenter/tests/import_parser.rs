@@ -1262,3 +1262,59 @@ fn native_schematic_bom_formats() {
     }
     assert!(parse_upload(&test_cfg(),"invalid.json",b"{}").is_err());
 }
+
+#[test]
+fn pcb_panel_and_connectivity() {
+    let stream = r#"{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"abc"}|
+{"type":"PANELIZE"}||{"on":true,"row":2,"column":1,"rowSpacing":10}|
+{"type":"POLY"}||{"layerId":11,"path":["R",0,0,1000,500]}|
+{"type":"LINE"}||{"layerId":1,"netName":"TX","startX":10,"startY":20,"endX":30,"endY":40}|
+{"type":"VIA"}||{"netName":"TX","centerX":10,"centerY":20,"viaDiameter":8}|
+{"type":"POUR","id":"zone"}||{"layerId":15,"netName":"TX"}|
+{"type":"POURED","id":"[\"POURED\",\"zone\"]"}||{"pourFill":[{"path":[[10,20,"L",15,30,25,30]]}]}|"#;
+    let parsed=jlc::parse_jlc_streams(&[stream]).unwrap();
+    let model=parsed.board_model.unwrap();
+    assert_eq!(model["offsets"].as_array().unwrap().len(),2);
+    assert!((model["offsets"][1][1].as_f64().unwrap()-12.954).abs()<0.001);
+    assert_eq!(model["pins"][0][2],"TX");
+    assert_eq!(model["trace_nets"][0],"TX");
+    assert!(model["zones"][0][2].as_str().unwrap().starts_with("M2.5400 5.0800"));
+    assert!(std::str::from_utf8(&parsed.assets[0].data).unwrap().contains("<use href="));
+    let disabled = stream.replace("\"on\":true","\"on\":false");
+    assert!(jlc::parse_jlc_streams(&[&disabled]).unwrap().board_model.unwrap()["offsets"].is_null());
+}
+
+#[test]
+fn extra_eda_formats() {
+    let fz = r#"<module><instances><instance moduleIdRef="Resistor"><title>R1</title><property name="resistance" value="10k"/></instance></instances></module>"#;
+    for (file,body) in [
+        ("a.fz",fz),
+        ("a.xml",r#"<export><components><comp ref="R1"><value>10k</value></comp></components></export>"#),
+        ("a.ipc2581",r#"<IPC-2581><ECAD><CadData><Step><Component refDes="R1" packageRef="0603" part="10k"/></Step></CadData></ECAD></IPC-2581>"#),
+        ("a.net","(export (components (comp (ref R1) (value 10k) (footprint Lib:0603))))"),
+        ("pads.net","*PADS-PCB*\n*PART*\nR1 10k@0603\n*NET*\n*END*"),
+        ("protel.tel","[\nR1\n0603\n10k\n]\n"),
+    ] {
+        let staged = parse_upload(&test_cfg(),file,body.as_bytes()).unwrap();
+        let rows=staged.jlc_items.unwrap();
+        assert_eq!(rows[0].value,"10k","{file}");
+        assert_eq!(rows[0].designators,"R1");
+    }
+    let packed=build_zip(&[("parts/a.fzp",b"ignored"),("design.fz",fz.as_bytes())]);
+    assert_eq!(parse_upload(&test_cfg(),"test.fzz",&packed).unwrap().detected_format,"fritzing");
+}
+
+#[test]
+fn kicad_routes_and_rotated_pad_share_net() {
+    let board = br#"(kicad_pcb (net 1 "TX")
+      (gr_rect (start 10 20) (end 30 40) (layer "Edge.Cuts"))
+      (footprint "R0603" (at 20 30 90) (property "Reference" "R1") (property "Value" "1k")
+        (pad "1" smd rect (at 1 0 90) (size 1 1) (net 1 "TX")))
+      (segment (start 20 29) (end 25 29) (width 0.2) (layer "F.Cu") (net 1)))"#;
+    let parsed=parse_upload(&test_cfg(),"board.kicad_pcb",board).unwrap();
+    let model=parsed.board_model.unwrap();
+    assert_eq!(parsed.assets[0].doc_uuid,"board-0");
+    assert_eq!(model["pins"][0][2],"TX");
+    assert_eq!(model["trace_nets"][0],"TX");
+    assert_eq!(model["pads"][0][1],model["traces"][0][1]);
+}

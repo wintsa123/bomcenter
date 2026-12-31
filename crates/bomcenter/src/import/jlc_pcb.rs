@@ -28,6 +28,8 @@ struct JlcComponent {
 
 #[derive(Debug, Clone)]
 struct JlcPad {
+    id: String,
+    number: String,
     center_x: f64,
     center_y: f64,
     width: f64,
@@ -51,6 +53,13 @@ struct Scan {
     pads: Vec<[f64; 7]>,
     traces: Vec<[f64; 6]>,
     outline_paths: Vec<Value>,
+    panel: Value,
+    pad_nets: HashMap<(String, String), String>,
+    pins: Vec<[String; 3]>,
+    trace_nets: Vec<String>,
+    layers: HashMap<i64, String>,
+    pours: HashMap<String, (i64, String)>,
+    fills: Vec<(String, Value)>,
 }
 
 fn f64_of(body: &Value, key: &str) -> Option<f64> {
@@ -120,7 +129,32 @@ fn scan_stream(
         match current_type.as_str() {
             "PCB" => match record_type {
                 "META" => scan.title = body["title"].as_str().unwrap_or_default().to_string(),
+                "PANELIZE" if body["on"] == true => scan.panel = body,
+                "LAYER" => {
+                    if let (Some(id), Some(name)) = (body["layerId"].as_i64(), body["layerName"].as_str()) {
+                        if (15..=46).contains(&id) && body["use"] == true {
+                            scan.layers.insert(id, name.into());
+                        }
+                    }
+                }
+                "POUR" => {
+                    if let (Some(id), Some(layer)) = (head["id"].as_str(), body["layerId"].as_i64()) {
+                        scan.pours.insert(id.into(), (layer, string_of(&body["netName"]).unwrap_or_default()));
+                    }
+                }
+                "PAD_NET" | "POURED" => {
+                    let Ok(key) = serde_json::from_str::<Value>(head["id"].as_str().unwrap_or("")) else { continue };
+                    let Some(parent) = key[1].as_str() else {continue};
+                    if record_type == "POURED" {
+                        scan.fills.push((parent.into(), body));
+                    } else if let Some(net) = body["padNet"].as_str() {
+                        if let Some(pad) = string_of(&key[3]).or_else(|| string_of(&key[2])) {
+                            scan.pad_nets.insert((parent.into(),pad),net.into());
+                        }
+                    }
+                }
                 "PAD" | "VIA" => {
+                    scan.pins.push([String::new(), string_of(&body["num"]).unwrap_or_default(), string_of(&body["netName"]).unwrap_or_default()]);
                     let n = |k| f64_of(&body, k).unwrap_or_default();
                     let size = |k| f64_of(&body["defaultPad"], k).unwrap_or(n("viaDiameter"));
                     let hole = f64_of(&body["hole"], "width").unwrap_or(n("holeDiameter"));
@@ -136,7 +170,8 @@ fn scan_stream(
                 }
                 "LINE" => {
                     let n = |k| f64_of(&body, k).unwrap_or_default();
-                    if matches!(body["layerId"].as_i64(), Some(1 | 2 | 3 | 4 | 11)) {
+                    if matches!(body["layerId"].as_i64(), Some(1 | 2 | 3 | 4 | 11 | 15..=46)) {
+                        scan.trace_nets.push(string_of(&body["netName"]).unwrap_or_default());
                         scan.traces.push([
                             n("startX"),
                             n("startY"),
@@ -213,6 +248,8 @@ fn scan_stream(
                         .or_else(|| f64_of(&body, "relativeAngle"))
                         .unwrap_or(0.0);
                     fp.pads.push(JlcPad {
+                        id: string_of(&head["id"]).unwrap_or_default(),
+                        number: string_of(&body["num"]).unwrap_or_default(),
                         center_x: cx,
                         center_y: cy,
                         width,
@@ -445,6 +482,36 @@ pub fn parse_jlc_board(streams: &[&str]) -> Option<Value> {
     )
 }
 
+// 只输出数值构成的 SVG 路径，保留覆铜轮廓、弧线和避空孔。
+// POURED 坐标以 10 mil 为单位，LINE 和 PAD 为 1 mil。
+fn copper_path(points: &[Value], x: f64, y: f64) -> Option<String> {
+    use std::fmt::Write;
+    let mut data = points.iter().peekable();
+    let mut path = String::new();
+    let mut last = (0.,0.);
+    while let Some(token) = data.peek() {
+        let mut angle = 0.;
+        match token.as_str() {
+            Some("L") => {data.next();}
+            Some("ARC") => {data.next(); angle = data.next()?.as_f64()?;}
+            Some(_) => return None,
+            None => {}
+        }
+        let u = data.next()?.as_f64()? * (10. * UNIT_MM) - x;
+        let v = data.next()?.as_f64()? * (10. * UNIT_MM) - y;
+        if angle.abs() > 0.001 && angle.abs() < 360. {
+            let r = (u-last.0).hypot(v-last.1)/(2.*(angle.to_radians()/2.).sin().abs());
+            write!(path,"A{r:.4} {r:.4} 0 {} {} {u:.4} {v:.4}",u8::from(angle.abs()>180.),u8::from(angle>0.)).ok()?;
+        } else {
+            let cmd = if path.is_empty() {'M'} else {'L'};
+            write!(path,"{cmd}{u:.4} {v:.4}").ok()?;
+        }
+        last = (u,v);
+    }
+    path.push('Z');
+    Some(path)
+}
+
 fn build_board(mut scan: Scan, footprints: &HashMap<String, FootprintData>) -> Option<Value> {
     if scan.components.is_empty() && scan.outline_paths.is_empty() {
         return None;
@@ -458,6 +525,7 @@ fn build_board(mut scan: Scan, footprints: &HashMap<String, FootprintData>) -> O
             builder.add_segment([x * UNIT_MM, y * UNIT_MM], [u * UNIT_MM, v * UNIT_MM]);
         }
     }
+    let mut devices = HashMap::new();
     let mut budget = 100_000usize;
     for comp in &scan.components {
         let attrs = scan.attrs_by_parent.get(&comp.id);
@@ -467,6 +535,9 @@ fn build_board(mut scan: Scan, footprints: &HashMap<String, FootprintData>) -> O
             .unwrap_or_default();
         if designator.is_empty() {
             continue;
+        }
+        if let Some(device) = attrs.and_then(|a|a.get("Device")) {
+            devices.insert(designator.clone(),(device.clone(),comp.x,comp.y));
         }
         let footprint_uuid = attrs
             .and_then(|m| m.get("Footprint"))
@@ -490,6 +561,10 @@ fn build_board(mut scan: Scan, footprints: &HashMap<String, FootprintData>) -> O
                 let mirror = if comp.layer_id == 2 { -1. } else { 1. };
                 let (s, c) = comp.angle.to_radians().sin_cos();
                 for pad in &footprint.pads {
+                    let net = scan.pad_nets.get(&(comp.id.clone(),pad.id.clone()))
+                        .or_else(|| scan.pad_nets.get(&(comp.id.clone(),pad.number.clone())))
+                        .cloned().unwrap_or_default();
+                    scan.pins.push([designator.clone(),pad.number.clone(),net]);
                     let x = pad.center_x * mirror;
                     let y = pad.center_y;
                     scan.pads.push([
@@ -559,6 +634,44 @@ fn build_board(mut scan: Scan, footprints: &HashMap<String, FootprintData>) -> O
         t[4] = mm(t[4]);
     }
     let mut value = model.to_value();
+    for c in value["components"].as_array_mut()? {
+        if let Some((id,u,v)) = devices.get(c["designator"].as_str()?) {
+            c["device"] = id.clone().into();
+            c["anchor"] = serde_json::json!([mm(*u)-x,mm(*v)-y]);
+        }
+    }
+    let panel = &scan.panel;
+    let rows = panel["row"].as_u64().unwrap_or(1);
+    let cols = panel["column"].as_u64().unwrap_or(1);
+    let copies = rows.saturating_mul(cols);
+    if (2..=64).contains(&copies) && (scan.pads.len()+scan.traces.len()) * copies as usize <= 150_000 {
+        let dx = value["board"]["width"].as_f64()? + mm(f64_of(panel,"columnSpacing").unwrap_or(0.));
+        let dy = value["board"]["height"].as_f64()? + mm(f64_of(panel,"rowSpacing").unwrap_or(0.));
+        let mut offsets = Vec::new();
+        for row in 0..rows {
+            for col in 0..cols {
+                offsets.push([col as f64 * dx,row as f64 * dy]);
+            }
+        }
+        value["offsets"] = serde_json::json!(offsets);
+    }
+    let mut zones = Vec::new();
+    for (id, fill) in scan.fills {
+        let Some((layer,net))=scan.pours.get(&id) else {continue};
+        for region in fill["pourFill"].as_array().into_iter().flatten() {
+            let mut path = String::new();
+            for contour in region["path"].as_array().into_iter().flatten() {
+                if let Some(points) = contour.as_array() {
+                    if let Some(d) = copper_path(points,x,y) { path.push_str(&d); }
+                }
+            }
+            if !path.is_empty() { zones.push((layer,net,path)); }
+        }
+    }
+    value["zones"] = serde_json::json!(zones);
+    value["layers"] = serde_json::json!(scan.layers);
+    value["pins"] = serde_json::json!(scan.pins);
+    value["trace_nets"] = serde_json::json!(scan.trace_nets);
     value["name"] = scan.title.into();
     value["doc_uuid"] = scan.doc_uuid.into();
     value["pads"] = serde_json::json!(scan.pads);

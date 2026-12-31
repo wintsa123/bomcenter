@@ -820,31 +820,33 @@ function StockRulesPanel() {
 // 设置页
 // ---------------------------------------------------------------------------
 
-function ImageCachePanel() {
+function CachePanel({ models = false }: { models?: boolean }) {
+  const kind = models ? '模型' : '图片';
+  const endpoint = models ? 'model-cache' : 'image-cache';
   const [days, setDays] = useState(30);
   const { message } = AntApp.useApp();
   const client = useQueryClient();
   const clear = useMutation({
     mutationFn: (older_than_days: number) =>
-      apiPost<{ removed: number }>('settings/image-cache/clear', { older_than_days }),
+      apiPost<{ removed: number }>(`settings/${endpoint}/clear`, { older_than_days }),
     onSuccess: ({ removed }) => {
-      client.removeQueries({ queryKey: ['part-image'] });
-      message.success(`已清除 ${removed} 张缓存图片`);
+      if (!models) client.removeQueries({ queryKey: ['part-image'] });
+      message.success(`已清除 ${removed} ${models ? "个模型" : "张图片"}`);
     },
     onError: error => message.error(errorMessage(error)),
   });
   return (
     <div className="settings-panel-inner">
-      <div className="settings-section-title">物料图片缓存</div>
-      <p>自动抓取的图片长期保存在服务器。清除后，下次查看时会按需重新抓取。手动上传的图片和工程图不受影响。</p>
+      <div className="settings-section-title">{models ? '3D 模型缓存' : '物料图片缓存'}</div>
+      {models ? <p>清除服务器下载的 OBJ 模型。下次打开 3D 预览时会按需重新下载，不影响工程、手动配置的 STEP 和物料图片。</p> : <p>自动抓取的图片长期保存在服务器。清除后，下次查看时会按需重新抓取。手动上传的图片和工程图不受影响。</p>}
       <Space wrap>
         <Select aria-label="缓存时间范围" style={{ width: 170 }} value={days} onChange={setDays}
           disabled={clear.isPending} options={[7, 30, 90, 180, 365, 0].map(value => ({
-            value, label: value ? `${value} 天前抓取的图片` : '全部抓取的图片',
+            value, label: value ? `${value} 天前抓取的${kind}` : `全部抓取的${kind}`,
           }))} />
-        <Popconfirm title={days ? `清除 ${days} 天前抓取的图片？` : '清除全部抓取的图片？'}
+        <Popconfirm title={days ? `清除 ${days} 天前抓取的${kind}？` : `清除全部抓取的${kind}？`}
           okText="确认清除" cancelText="取消" onConfirm={() => clear.mutate(days)}>
-          <Button danger loading={clear.isPending}>清除缓存</Button>
+          <Button danger loading={clear.isPending}>{models ? '清除模型缓存' : '清除缓存'}</Button>
         </Popconfirm>
       </Space>
     </div>
@@ -885,7 +887,12 @@ export default function SettingsPage() {
             {
               key: 'images',
               label: '图片缓存',
-              children: <ImageCachePanel />,
+              children: <CachePanel />,
+            },
+            {
+              key: 'models',
+              label: '3D 模型缓存',
+              children: <CachePanel models />,
             },
             {
               key: 'mcp',

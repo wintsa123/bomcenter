@@ -26,6 +26,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/projects/{id}/consume", post(consume_project))
         .route("/projects/{id}/unconsume", post(unconsume_project))
+        .route("/projects/{id}/models/{code}", get(super::models::get))
         .route("/projects/{id}/models", get(component_models))
         .route("/projects/{id}/board3d", get(get_board3d))
         .route(

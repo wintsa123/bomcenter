@@ -157,6 +157,15 @@ fn staged_from_eda(
         parsed.stats,
     );
     staged.board_model = parsed.board_model;
+    if let Some(board) = staged.board_model.as_mut().filter(|b|b["pins"].is_array()) {
+        for (i,b) in board["other_boards"].as_array_mut().into_iter().flatten().enumerate() {
+            b["doc_uuid"]=format!("board-{}",i+1).into();
+        }
+        board["doc_uuid"]="board-0".into();
+        if board["name"].is_null(){board["name"]=staged.suggested_project_name.clone().into();}
+        staged.blobs=pcb_preview::missing(board,&[],0,0);
+        staged.assets=staging::staged_assets_from(&staged.blobs);
+    }
     staged
 }
 
@@ -454,6 +463,28 @@ pub fn parse_upload(cfg: &Config, filename: &str, bytes: &[u8]) -> Result<Staged
         schematic_bom::parse(text, format).map(|(p,format)| staged_from_eda(p, format, original_name.clone(), suggested.clone()))
     };
     match ext.as_str() {
+        "fzz" => {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+                .map_err(|_|AppError::bad_request("INVALID_FILE","Fritzing 工程包损坏"))?;
+            if archive.len()>jlc::MAX_ZIP_ENTRIES {
+                return Err(AppError::bad_request("INVALID_FILE","Fritzing 压缩包条目过多"));
+            }
+            let index = archive.file_names().position(|s|s.to_lowercase().ends_with(".fz"))
+                .ok_or_else(||AppError::bad_request("INVALID_FILE","缺少 .fz 工程文件"))?;
+            let mut budget=jlc::MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(cfg.max_upload_bytes as u64);
+            let xml=jlc::read_zip_entry(&mut archive,index,&mut budget)?;
+            native(&table::decode_text(&xml), "xml")
+        }
+        "fz" | "xml" | "ipc2581" | "net" | "ascnet" | "tel" => {
+            let text = table::decode_text(bytes);
+            let trimmed=text.trim_start_matches('\u{feff}').trim_start();
+            if trimmed.starts_with("(export") {
+                return Ok(staged_from_eda(kicad::parse_netlist(trimmed)?, "kicad_net", original_name,suggested));
+            }
+            if trimmed.starts_with('*') {return native(trimmed,"pads_net");}
+            if trimmed.starts_with('[') {return native(trimmed,"protel_net");}
+            native(trimmed,"xml")
+        }
         "json" => native(&table::decode_text(bytes), "easyeda"),
         "csv" | "tsv" | "txt" => {
             let table = table::parse_csv(bytes)?;

@@ -12,7 +12,7 @@ export const ACCEPT_IMPORT_FILES =
   '.json,.tsv,.csv,.xlsx,.xls,.xlsb,.ods,.epro2,.epro,.eprj3,.zip,.esch,.esch2,' +
   // KiCad 6+ / Eagle / Altium / OrCAD / PADS / DipTrace / CADSTAR / LTspice 等
   '.kicad_pcb,.kicad_sch,.kicad_pro,.sch,.brd,.schdoc,.pcbdoc,.prjpcb,' +
-  '.dsn,.asc,.dip,.dch,.csa,.cpa,.ltspice,.pcb,.pcb2,.sol,.fab,.prj,.pcad';
+  '.fz,.fzz,.xml,.ipc2581,.net,.tel,.ascnet,.dsn,.asc,.dip,.dch,.csa,.cpa,.ltspice,.pcb,.pcb2,.sol,.fab,.prj,.pcad';
 
 /** 后端限制单文件不超过 32 MB，前端提前拦截并提示。 */
 export const MAX_IMPORT_BYTES = 32 * 1024 * 1024;

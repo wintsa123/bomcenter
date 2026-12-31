@@ -48,6 +48,7 @@ export default function ImportUploadStep({
               行；旧版 .eprj2 请先在嘉立创 EDA 中导出为 .epro2。
             </li>
             <li>直接提取 BOM：嘉立创标准版（.json）、旧版 KiCad 或 gEDA（.sch）、LTspice（.asc）。</li>
+            <li>Fritzing（.fz / .fzz）、IPC-2581（.xml / .ipc2581）、KiCad、PADS 与 Protel 网表（.net / .xml / .tel）可直接提取 BOM。</li>
             <li>单个文件不超过 {formatBytes(MAX_IMPORT_BYTES)}；表头行、工作表可在下一步切换。</li>
           </ul>
         }

@@ -17,6 +17,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/settings", get(get_settings).patch(patch_settings))
         .route("/settings/mcp-token/rotate", post(rotate_mcp_token))
+        .route("/settings/model-cache/clear", post(clear_model_cache))
         .route("/settings/image-cache/clear", post(clear_image_cache))
         .route("/settings/mcp-info", get(mcp_info))
 }
@@ -76,4 +77,52 @@ async fn clear_image_cache(
          ($1::int = 0 OR checked_at::timestamptz < now() - $1::int * interval '1 day')"
     ).bind(days as i32).execute(&state.db).await?.rows_affected();
     Ok(Json(serde_json::json!({"removed": removed})))
+}
+
+async fn clear_model_cache(
+    State(state): State<AppState>,
+    payload: Result<Json<CacheCutoff>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let days = parse_json(payload)?.older_than_days;
+    if days > 36500 {
+        return Err(AppError::bad_request("INVALID_DAYS", "天数应为 0 至 36500"));
+    }
+    let removed = clear_models(&state.cfg.data_dir.join("easyeda"), days)
+        .await.map_err(|e| AppError::internal("清理模型缓存", e))?;
+    Ok(Json(serde_json::json!({"removed": removed})))
+}
+
+async fn clear_models(dir: &std::path::Path, days: u32) -> std::io::Result<usize> {
+    use std::time::{Duration,SystemTime};
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let cutoff = SystemTime::now() - Duration::from_secs(u64::from(days)*86400);
+    let mut count = 0;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        let Some(code) = name.to_str().and_then(|n| n.strip_prefix('C')).and_then(|n| n.strip_suffix(".obj")) else {continue};
+        if code.is_empty() || !code.bytes().all(|n|n.is_ascii_digit()) || !entry.file_type().await?.is_file() {continue}
+        if days == 0 || entry.metadata().await?.modified()? < cutoff {
+            match tokio::fs::remove_file(entry.path()).await {
+                Ok(()) => count += 1,
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(count)
+}
+
+#[tokio::test]
+async fn clear_downloaded_models_only() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["C123.obj", "4.json", "test.obj"] {
+        std::fs::write(dir.path().join(name), b"data").unwrap();
+    }
+    assert_eq!(clear_models(dir.path(),30).await.unwrap(),0);
+    assert_eq!(clear_models(dir.path(),0).await.unwrap(),1);
+    assert!(dir.path().join("4.json").exists() && dir.path().join("test.obj").exists());
 }

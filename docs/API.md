@@ -216,6 +216,8 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 
 `POST /api/settings/image-cache/clear` 接收 `{"older_than_days":30}`，必填整数 0 至 36500，0 清除全部抓取成功的物料图片。返回 `{"removed":数量}`，不影响手动上传图片和工程图。
 
+`POST /api/settings/model-cache/clear` 使用相同的请求和响应格式，按服务器文件修改时间清除下载的 OBJ。0 表示全部，手动 STEP、工程和图片不受影响。
+
 导入工程的 BOM 仅通过文件导入更新，手动增删改明细或强制删除关联物料返回 409 `IMPORT_REQUIRED`。
 
 图片缓存表为 `part_images`：由「立创料号优先，其次 `value` / `value+package` / `mpn`」顺序查询 JLCPCB 元件搜索接口抓取并缓存（成功后长期保存、无图 7 天、失败 10 分钟后重试；用户上传的图片永久保留）。环境变量 `BOM_IMAGE_FETCH=0|false|off|no` 可关闭外网抓取（离线/测试环境）。
@@ -324,11 +326,14 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 | POST | `/api/projects/{id}/consume` | 装配扣减库存 → `200 ConsumeResponse`（见第 8 节） |
 | POST | `/api/projects/{id}/unconsume` | 撤销最近一次装配扣减 → `200 UnconsumeResponse` |
 | GET | `/api/projects/{id}/assets/{asset_id}` | 工程图片字节（见第 10 节） |
+| GET | `/api/projects/{id}/models/{code}` | 按工程内立创料号读取缓存或下载 OBJ 文本。无模型或关闭下载且未命中时返回 204，非法料号返回 400，工程中无此料号返回 404。 |
 | GET | `/api/projects/{id}/models` | 从服务器读取已转换的 STEP 封装网格，以封装名为键。未配置时返回 `{}`。 |
 | GET | `/api/projects/{id}/board3d` | 0.3.0：PCB 3D 模型 JSON（`Board3dModel`，见下）；工程不存在 → `404 PROJECT_NOT_FOUND`；无模型 → `404 BOARD3D_NOT_FOUND` |
 | POST | `/api/projects/{id}/parts/add-to-library` | 0.3.0：把本工程 BOM 中未入库的物料加入物料库并设置现有库存（见下） |
 
 ### PCB 3D 模型 `GET /api/projects/{id}/board3d`
+
+可选字段包括图纸标识 `doc_uuid`、拼板位移数组 `offsets`（毫米）、与焊盘和走线逐项对应的 `pins`、`trace_nets`，以及图层 `layers` 和覆铜 `zones`。元件的 `code` 为立创料号。
 
 响应 `Board3dModel`（单位 mm，原点在板框左下角，x 向右、y 向上）：
 

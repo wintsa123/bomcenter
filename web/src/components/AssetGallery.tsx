@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import PcbInspector from './PcbInspector';
+import { useMemo, useState } from 'react';
 import { Image } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import { projectAssetUrl } from '../api/client';
@@ -66,6 +67,7 @@ export function formatAssetMeta(
 }
 
 export interface AssetGalleryProps {
+  interactive?: boolean;
   projectId: number;
   assets: ProjectAssetMeta[];
 }
@@ -83,7 +85,8 @@ interface AssetGroup {
  * - 每张卡片提供下载链接；
  * - assets 为空时返回 null，由调用方决定是否展示空状态说明。
  */
-export default function AssetGallery({ projectId, assets }: AssetGalleryProps) {
+export default function AssetGallery({ projectId, assets, interactive }: AssetGalleryProps) {
+  const [selected, setSelected] = useState<ProjectAssetMeta>();
   const groups = useMemo<AssetGroup[]>(() => {
     const map = new Map<string, ProjectAssetMeta[]>();
     for (const asset of assets) {
@@ -111,6 +114,7 @@ export default function AssetGallery({ projectId, assets }: AssetGalleryProps) {
 
   return (
     <div className="asset-gallery">
+      {selected && <PcbInspector projectId={projectId} asset={selected} onClose={() => setSelected(undefined)} />}
       {groups.map((group) => (
         <div className="asset-group" key={group.kind}>
           <div className="asset-group-head">
@@ -120,18 +124,22 @@ export default function AssetGallery({ projectId, assets }: AssetGalleryProps) {
           <Image.PreviewGroup>
             <div className="asset-grid">
               {group.assets.map((asset) => {
-                const url = projectAssetUrl(projectId, asset.id);
+                const inspect = interactive && asset.kind === 'pcb';
+                const url = `${projectAssetUrl(projectId, asset.id)}?v=${asset.byte_size}`;
                 const name = asset.name || `${assetKindLabel(asset.kind)} #${asset.id}`;
                 const meta = formatAssetMeta(asset.width, asset.height, asset.byte_size);
                 return (
                   <div className="asset-card" key={asset.id}>
                     <div className="asset-thumb">
-                      <Image
+                      {inspect ? <button type="button" className="pcb-thumb" aria-label={`查看布线 ${name}`} onClick={() => setSelected(asset)}>
+                        <img src={url} alt={name} loading="lazy" />
+                        <span>查看布线</span>
+                      </button> : <Image
                         src={url}
                         alt={name}
                         loading="lazy"
                         rootClassName="asset-image"
-                      />
+                      />}
                     </div>
                     <div className="asset-meta">
                       <div className="asset-name" title={name}>
