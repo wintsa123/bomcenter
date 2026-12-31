@@ -848,3 +848,17 @@ async fn clear_only_old_downloads_and_preserve_uploads() {
     let source: String = sqlx::query_scalar("SELECT source FROM part_images").fetch_one(&t.pool).await.unwrap();
     assert_eq!(source, "upload");
 }
+
+#[tokio::test]
+async fn part_search_ranks_exact_codes_then_bm25_before_paging() {
+    let t = setup().await;
+    for value in ["XYZ", "XYZ-XYZ", "XYZ-ABC"] {
+        t.create_part(value, "0603", 3).await;
+    }
+    let result = t.get_json("/api/parts?q=xyz%200603&page_size=2").await;
+    assert_eq!(result["total"], 3);
+    assert_eq!(result["items"][0]["value"], "XYZ");
+    assert_eq!(result["items"][1]["value"], "XYZ-XYZ");
+    let second = t.get_json("/api/parts?q=xyz%200603&page_size=2&page=2").await;
+    assert_eq!(second["items"][0]["value"], "XYZ-ABC");
+}

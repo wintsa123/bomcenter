@@ -1137,7 +1137,11 @@ async fn parts_list_filters() {
     assert_eq!(a_item["attributes"].as_array().unwrap().len(), 3);
     assert!(a_item["usage"].as_array().unwrap().is_empty());
 
-    // q：在 value/mpn/manufacturer/supplier_part/description 上不区分 ASCII 大小写模糊匹配
+    for text in ["10μF 0805", "0805 10µf 0805", "三星 CL21", "16V 贴片电容"] {
+        assert_eq!(item_ids(&app.get_json(&q(&format!("q={}", enc(text)))).await), vec![s.a]);
+    }
+    assert!(item_ids(&app.get_json(&q("q=1206%2010uf")).await).is_empty());
+    // q：按字面匹配型号和描述中的特殊字符
     assert_eq!(item_ids(&app.get_json(&q("q=10UF")).await), vec![s.a]);
     assert_eq!(item_ids(&app.get_json(&q("q=cl21")).await), vec![s.a]);
     assert_eq!(item_ids(&app.get_json(&q("q=c300")).await), vec![s.c]);

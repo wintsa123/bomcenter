@@ -2,9 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Empty, Select, Spin } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { apiGet, errorMessage } from '../api/client';
 import type { Board3dModel } from '../api/types';
+
+type PackageMeshes = Record<string, {
+  positions: number[];
+  indices: number[];
+  colors: [number, number, number, number][];
+}>;
 
 export interface Board3DViewerProps {
   projectId: number;
@@ -20,6 +27,7 @@ type View = 'angled' | 'front' | 'back';
  */
 export default function Board3DViewer({ projectId, height = '56vh' }: Board3DViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [packages, setPackages] = useState<PackageMeshes>({});
   const [models, setModels] = useState<Board3dModel[]>([]);
   const [selected, setSelected] = useState(0);
   const model = models[selected];
@@ -34,9 +42,12 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
     setModels([]);
     setLoading(true);
     setError(null);
-    apiGet<Board3dModel>(`projects/${projectId}/board3d`)
-      .then((data) => {
+    Promise.all([
+      apiGet<Board3dModel>(`projects/${projectId}/board3d`),
+      apiGet<PackageMeshes>(`projects/${projectId}/models`).catch(() => ({})),
+    ]).then(([data, meshes]) => {
         if (!cancelled) {
+          setPackages(meshes);
           setSelected(0);
           setModels([data, ...(data.other_boards ?? [])]);
           setLoading(false);
@@ -66,19 +77,30 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#eef2f6');
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xdbeafe, 1.65));
+    scene.background = new THREE.Color('#e3e9f0');
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xdbeafe, 1.25));
+    const { outline, width, height, thickness } = model.board;
+    const radius = Math.hypot(width, height);
     for (const side of [1, -1]) {
-      const light = new THREE.DirectionalLight(0xfff8ed, 2.1);
-      light.position.set(-0.5, 0.8, side);
-      scene.add(light);
+      const light = new THREE.DirectionalLight(0xfff8ed, 1.8);
+      light.target.position.set(width/2,height/2,0);
+      light.position.set(width/2 - radius*.45, height/2 + radius*.55, side*radius);
+      light.castShadow = true;
+      light.shadow.mapSize.set(1536,1536);
+      light.shadow.normalBias = .045;
+      light.shadow.bias = -.00015;
+      const extent = radius*.7;
+      Object.assign(light.shadow.camera, {left:-extent, right:extent, top:extent, bottom:-extent, far:radius*3});
+      light.shadow.camera.updateProjectionMatrix();
+      scene.add(light,light.target);
     }
 
-    const { outline, width, height, thickness } = model.board;
     const pcb = new THREE.Group();
     scene.add(pcb);
     const contour = outline?.length >= 3 ? outline : [[0, 0], [width, 0], [width, height], [0, height]];
@@ -152,7 +174,36 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
     board.addGroup(half,half,1-faces.materialIndex);
     pcb.add(new THREE.Mesh(board,[...caps,new THREE.MeshStandardMaterial({color:'#bc9d62'})]));
 
-    const parts = new THREE.InstancedMesh(new THREE.BoxGeometry(),
+    // 每种 STEP 封装只上传一份几何，拼板和重复料号共享实例。
+    const detailed = new Map<string, THREE.InstancedMesh>();
+    const counts = new Map<string, number>();
+    for (const p of model.components) {
+      if (p.package && packages[p.package]?.positions)
+        counts.set(p.package, (counts.get(p.package) ?? 0) + 1);
+    }
+    for (const [name, count] of counts) {
+      const { positions, indices, colors } = packages[name];
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setIndex(indices);
+      geometry.computeVertexNormals();
+      const rgb = new Float32Array(positions.length);
+      for (const [i, [start, r, g, b]] of colors.entries()) {
+        const end = colors[i + 1]?.[0] ?? positions.length / 3;
+        for (let j = start; j < end; j++) {
+          rgb[j*3] = r;
+          rgb[j*3+1] = g;
+          rgb[j*3+2] = b;
+        }
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(rgb, 3));
+      const mesh = new THREE.InstancedMesh(geometry,
+        new THREE.MeshStandardMaterial({vertexColors:true, roughness:.47, metalness:.12}), count);
+      mesh.count = 0;
+      detailed.set(name, mesh);
+      pcb.add(mesh);
+    }
+    const parts = new THREE.InstancedMesh(new RoundedBoxGeometry(1,1,1,1,.07),
       new THREE.MeshStandardMaterial({ roughness:.55 }), model.components.length*3);
     const metal = new THREE.InstancedMesh(new THREE.BoxGeometry(),
       new THREE.MeshStandardMaterial({color:'#c5cbd0',roughness:.28,metalness:.38}),
@@ -177,8 +228,25 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       const a=THREE.MathUtils.degToRad(p.rotation);
       const side=p.side==='bottom' ? -1 : 1;
       const base=side===1 ? thickness : 0;
+      const step = detailed.get(p.package ?? '');
+      if (step) {
+        pose.position.set(p.x,p.y,base);
+        pose.rotation.set(0,side < 0 ? Math.PI : 0,a,'ZYX');
+        pose.scale.setScalar(1);
+        pose.updateMatrix();
+        step.setMatrixAt(step.count++,pose.matrix);
+        pose.rotation.set(0,0,0);
+        continue;
+      }
       const z=base+side*(h/2+.065);
-      if (/^C/i.test(ref) && /electrolytic|cap-smd|cap-th|radial/i.test(p.package ?? '')) {
+      const diameter = Number(/(?:^|_)BD([0-9.]+)/i.exec(p.package ?? '')?.[1]);
+      if (/^PRESS-/i.test(p.package ?? '')) continue;
+      if (diameter > 0 && diameter <= 100 && /^(C|BZ)/i.test(ref)) {
+        const height = Math.max(h,diameter*(ref.startsWith('BZ') ? .8 : 1));
+        place(barrels,p.x,p.y,base+side*height/2,a,diameter,diameter,height,'#242933');
+        const cap = ref.startsWith('BZ') ? .22 : .92;
+        place(barrels,p.x,p.y,base+side*height,a,diameter*cap,diameter*cap,.08,cap < .5 ? '#0c1217' : '#c3ced4');
+      } else if (/^C/i.test(ref) && /electrolytic|cap-smd|cap-th|radial/i.test(p.package ?? '')) {
         place(barrels,p.x,p.y,z,a,w,d,h,'#243038');
         place(barrels,p.x,p.y,z+side*h/2,a,w*.94,d*.94,.08,'#c3ced4');
       } else if (/^[RC]\d/i.test(ref) && w>d*1.2) {
@@ -194,6 +262,15 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       }
     }
     pcb.add(parts,metal,barrels);
+    pcb.traverse(obj => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = obj.geometry !== board;
+        obj.receiveShadow = true;
+      }
+    });
+    // 旋转相机时装配本身不变。
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     const bounds = new THREE.Box3().setFromObject(pcb);
     const center = bounds.getCenter(new THREE.Vector3());
     const span = bounds.getSize(new THREE.Vector3()).length();
@@ -238,17 +315,18 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       controls.removeEventListener('change', render);
       controls.dispose();
       for (const cap of caps) cap.map?.dispose();
-      for (const mesh of [parts,metal,barrels]) mesh.dispose();
+      for (const mesh of [parts,metal,barrels,...detailed.values()]) mesh.dispose();
       pcb.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
           for (const mat of [obj.material].flat()) mat.dispose();
         }
       });
+      scene.traverse(obj => { if (obj instanceof THREE.DirectionalLight) obj.shadow.dispose(); });
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [model]);
+  }, [model, packages]);
 
 
   return (
@@ -289,7 +367,9 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
             <span>拖动旋转 · 滚轮缩放 · 右键平移</span>
             <span className="muted">
               板 {model.board.width.toFixed(1)} × {model.board.height.toFixed(1)} mm · 元件{' '}
-              {(model.components ?? []).length} 个（封装示意）
+              {model.components.length} 个 · {Object.keys(packages).length
+                ? `${model.components.filter(p => p.package && packages[p.package]?.positions).length} 个 STEP 实例`
+                : '按封装估算'}
             </span>
             <Button
               size="small"

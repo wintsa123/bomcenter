@@ -1242,3 +1242,23 @@ fn epro2_three_boards_with_two_images_preserves_originals_and_renders_missing_bo
     assert_eq!(staged.assets[2].name, "PCB-bb");
     assert!(staged.blobs[2].data.starts_with(b"<svg"));
 }
+
+#[test]
+fn native_schematic_bom_formats() {
+    let fixtures = [
+        ("legacy.sch", "kicad_legacy", "EESchema Schematic File Version 4\n$Comp\nF 0 \"R1\" H\nF 1 \"10k\" H\nF 2 \"Lib:0603\" H\n$EndComp"),
+        ("sim.asc", "ltspice_sch", "Version 4\nSHEET 1 880 680\nSYMBOL res 80 64 R0\nSYMATTR InstName R1\nSYMATTR Value 10k"),
+        ("gschem.sch", "geda_sch", "v 20130925 2\nC 10 20 1 0 0 resistor-1.sym\n{\nrefdes=R1\nvalue=10k\n}"),
+        ("board.json","easyeda_pcb",r#"{"head":{"docType":"3"},"shape":["LIB~12~33~package`0603`#@$TEXT~P~0~0~0~0~0~0~0~0~R1#@$TEXT~N~0~0~0~0~0~0~0~0~10k"]}"#),
+        ("sheet.json","easyeda_sch",r#"{"head":{"docType":1},"shape":["LIB~12~33~package`0603`#@$T~P~123~45~0~blue~Arial~7pt~normal~normal~~comment~R1~1~start~gge123~0#@$T~N~123~60~0~blue~Arial~7pt~normal~normal~~comment~10k~1~start~gge234~0"]}"#),
+    ];
+    for (name,format,text) in fixtures {
+        let staged=parse_upload(&test_cfg(), name,text.as_bytes()).unwrap();
+        assert_eq!(staged.detected_format,format);
+        let rows=staged.jlc_items.unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].designators,"R1");
+        assert_eq!(rows[0].value,"10k");
+    }
+    assert!(parse_upload(&test_cfg(),"invalid.json",b"{}").is_err());
+}

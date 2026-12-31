@@ -10,6 +10,7 @@ pub mod board3d;
 pub mod commit;
 pub mod eagle;
 pub mod eda;
+mod schematic_bom;
 pub mod jlc;
 pub mod jlc_pcb;
 pub(crate) mod pcb_preview;
@@ -449,7 +450,11 @@ pub fn parse_upload(cfg: &Config, filename: &str, bytes: &[u8]) -> Result<Staged
     }
     let suggested = suggested_project_name_from_filename(&original_name);
 
+    let native = |text: &str, format: &'static str| {
+        schematic_bom::parse(text, format).map(|(p,format)| staged_from_eda(p, format, original_name.clone(), suggested.clone()))
+    };
     match ext.as_str() {
+        "json" => native(&table::decode_text(bytes), "easyeda"),
         "csv" | "tsv" | "txt" => {
             let table = table::parse_csv(bytes)?;
             Ok(StagedData::table(
@@ -568,10 +573,10 @@ pub fn parse_upload(cfg: &Config, filename: &str, bytes: &[u8]) -> Result<Staged
             }
             let trimmed = text.trim_start_matches('\u{feff}').trim_start();
             if trimmed.starts_with("EESchema Schematic File") {
-                return Err(AppError::bad_request(
-                    "UNSUPPORTED_KICAD_LEGACY",
-                    "暂不支持 KiCad 5 旧版 .sch 原理图；请在 KiCad 6+ 中另存为 .kicad_sch，或导出 BOM（CSV/Excel）后导入",
-                ));
+                return native(trimmed, "kicad_legacy");
+            }
+            if trimmed.starts_with("v ") && trimmed.lines().any(|s| s.starts_with("C ")) {
+                return native(trimmed, "geda_sch");
             }
             convert_via_kicad_cli("sch", "pads_sch", &original_name, &suggested, bytes)
         }
@@ -588,8 +593,11 @@ pub fn parse_upload(cfg: &Config, filename: &str, bytes: &[u8]) -> Result<Staged
             }
             convert_via_kicad_cli("pcb", "allegro_brd", &original_name, &suggested, bytes)
         }
-        "asc" => {
+        "asc" | "ltspice" => {
             let text = table::decode_text(bytes);
+            if text.trim_start().starts_with("Version ") && text.lines().any(|s| s.starts_with("SYMBOL ")) {
+                return native(&text, "ltspice_sch");
+            }
             if let Some(result) = sniff_text_eda(&text, &original_name, &suggested) {
                 return result;
             }

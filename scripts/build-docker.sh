@@ -11,8 +11,8 @@
 #                         例如 BOMCENTER_IMAGE_NAME=registry.example.com/bomcenter
 #
 # 等价的手动命令：
-#   docker build -f docker/Dockerfile -t bomcenter:0.4.2 .
-#   docker save bomcenter:0.4.2 pgvector/pgvector:pg16 | gzip > dist/bomcenter-0.4.2-image.tar.gz
+#   docker build -f docker/Dockerfile -t bomcenter:0.4.3 .
+#   docker save bomcenter:0.4.3 pgvector/pgvector:pg16 | gzip > dist/bomcenter-0.4.3-image.tar.gz
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

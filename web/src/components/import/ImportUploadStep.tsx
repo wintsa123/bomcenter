@@ -47,6 +47,7 @@ export default function ImportUploadStep({
               嘉立创专业版工程（.epro2、.epro、.eprj3 以及 .zip 压缩包）与 .esch、.esch2：直接解析为分组后的 BOM
               行；旧版 .eprj2 请先在嘉立创 EDA 中导出为 .epro2。
             </li>
+            <li>直接提取 BOM：嘉立创标准版（.json）、旧版 KiCad 或 gEDA（.sch）、LTspice（.asc）。</li>
             <li>单个文件不超过 {formatBytes(MAX_IMPORT_BYTES)}；表头行、工作表可在下一步切换。</li>
           </ul>
         }
@@ -71,7 +72,7 @@ export default function ImportUploadStep({
           {library ? '支持 BOM 表格或 EDA 工程文件，仅登记实物，不创建工程。' : <>CSV / Excel 表头自动识别，可手动映射；<br />
           支持嘉立创工程包（.epro2 / .epro / .eprj3）、KiCad（.kicad_pcb / .kicad_sch /
           .zip）、Eagle（.sch / .brd / .zip）、Altium（.SchDoc / .PcbDoc / .zip）；<br />
-          其余 EDA 格式（OrCAD / PADS / DipTrace / CADSTAR / LTspice / EasyEDA 等）在服务器配置
+          其余 EDA 格式（OrCAD / PADS / DipTrace / CADSTAR 等）在服务器配置
           kicad-cli 时可自动转换，否则请先导出 BOM（CSV/Excel）导入</> }
         </p>
       </Dragger>

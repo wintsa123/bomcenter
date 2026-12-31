@@ -33,7 +33,7 @@
 
 0.2.0 新增业务错误码：`INVALID_STOCK`、`INVALID_STOCK_UPDATE`、`INSUFFICIENT_STOCK`（`details.shortages`）、`PROJECT_CONSUMED`、`PROJECT_DRAFT`、`PROJECT_NOT_CONSUMED`、`EMPTY_BOM`、`INVALID_PROJECT_STATUS`、`SITE_NAME_REQUIRED`、`SITE_NAME_TOO_LONG`、`MCP_DISABLED`、`MCP_UNAUTHORIZED`、`ASSET_NOT_FOUND`、`INVALID_ASSET_KEY`、`NO_VALID_ROWS`。
 
-0.3.0 新增业务错误码：`IMAGE_NOT_FOUND`（物料无图片）、`INVALID_IMAGE`（图片类型/大小不合法）、`PART_NOT_IN_PROJECT`（添加到物料库时物料不在该工程 BOM）、`BOARD3D_NOT_FOUND`（工程没有 PCB 3D 数据）、`UNSUPPORTED_KICAD_LEGACY`、`UNSUPPORTED_ALTIUM_PCBDOC`、`KICAD_CLI_NOT_CONFIGURED`、`CONVERT_FAILED`。
+0.3.0 新增业务错误码：`IMAGE_NOT_FOUND`（物料无图片）、`INVALID_IMAGE`（图片类型/大小不合法）、`PART_NOT_IN_PROJECT`（添加到物料库时物料不在该工程 BOM）、`BOARD3D_NOT_FOUND`（工程没有 PCB 3D 数据）、`UNSUPPORTED_ALTIUM_PCBDOC`、`KICAD_CLI_NOT_CONFIGURED`、`CONVERT_FAILED`。
 
 ## 1. 健康检查
 
@@ -156,7 +156,7 @@
 
 | 参数 | 说明 |
 | --- | --- |
-| `q` | 在 `value`、`mpn`、`manufacturer`、`supplier_part`、`description` 上模糊匹配（ASCII 不区分大小写） |
+| `q` | 在数值、MPN、厂家、封装、供应商料号和描述中匹配字面子串。空白分隔的关键词全部命中，忽略大小写，统一 μ/µ/u。最多 16 个不同关键词，合计 1024 字节 |
 | `category_id` | 一个或多个分类 id，重复参数或逗号分隔；同键多值 OR |
 | `manufacturer` | 品牌/厂家，重复参数或逗号分隔；同键多值 OR |
 | `package` | 封装，重复参数或逗号分隔；同键多值 OR |
@@ -167,7 +167,7 @@
 | `include_unavailable=true` | 0.3.0：不隐藏可用量 ≤ 0 的物料（默认列表隐藏可用量 ≤ 0 的物料；`stock=low/out/over` 或 `stock=all` 时自动放开） |
 | `in_stock=true` | 等价于 `stock=in`（可用量 > 0） |
 | `attr` | 属性筛选，可重复，格式 `key:op:value`；条件之间为 AND |
-| `sort` | `updated_at`（默认）\| `value` \| `category` \| `manufacturer` \| `supplier_part` \| `usage_count` \| `available` \| `stock` \| `reserved` |
+| `sort` | `relevance`（有搜索词时默认，完整型号优先，再按 BM25 排序）\| `updated_at`（无搜索词时默认）\| `value` \| `category` \| `manufacturer` \| `supplier_part` \| `usage_count` \| `available` \| `stock` \| `reserved` |
 | `order` | `asc` \| `desc`（默认 `desc`） |
 | `page` | 从 1 开始，默认 1 |
 | `page_size` | 默认 50，最大 200 |
@@ -324,6 +324,7 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 | POST | `/api/projects/{id}/consume` | 装配扣减库存 → `200 ConsumeResponse`（见第 8 节） |
 | POST | `/api/projects/{id}/unconsume` | 撤销最近一次装配扣减 → `200 UnconsumeResponse` |
 | GET | `/api/projects/{id}/assets/{asset_id}` | 工程图片字节（见第 10 节） |
+| GET | `/api/projects/{id}/models` | 从服务器读取已转换的 STEP 封装网格，以封装名为键。未配置时返回 `{}`。 |
 | GET | `/api/projects/{id}/board3d` | 0.3.0：PCB 3D 模型 JSON（`Board3dModel`，见下）；工程不存在 → `404 PROJECT_NOT_FOUND`；无模型 → `404 BOARD3D_NOT_FOUND` |
 | POST | `/api/projects/{id}/parts/add-to-library` | 0.3.0：把本工程 BOM 中未入库的物料加入物料库并设置现有库存（见下） |
 
@@ -527,7 +528,7 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 - `warnings`：`{row?, level, code, message}`；`row` 为数据行号（从 1 开始，与 `preview_rows[].row` 一致）。
 - `mapping` 的列索引为 0 基；`attribute_columns` 为额外作为属性导入的列索引。`mapping` 中未映射字段为 `null`。
 - `assets`（0.2.0）：嘉立创工程包内 `IMAGE/<docUuid>.*` 提取出的图片元数据 `PreviewAsset {key, kind, name, doc_uuid, mime, width, height, byte_size}`；`kind` 为 `schematic` / `pcb` / `panel` / `other`，`name` 取文档标题（缺失时回退「原理图 <uuid 前 8 位>」等）；CSV/Excel 为空数组。图片字节用 `GET /api/import/preview-asset/{token}/{key}` 读取（见第 10 节）。
-- 错误码：`INVALID_FILE`、`INVALID_SHEET`、`INVALID_HEADER_ROW`、`INVALID_MAPPING`、`INVALID_TOKEN`、`TOKEN_EXPIRED`、`TOO_MANY_ROWS`、`TOO_MANY_COLUMNS`、`TOO_MANY_SHEETS`、`TOO_MANY_LINES`、`UNSUPPORTED_EPRJ2`、`UNSUPPORTED_KICAD_LEGACY`、`UNSUPPORTED_ALTIUM_PCBDOC`、`KICAD_CLI_NOT_CONFIGURED`、`CONVERT_FAILED`、`NO_VALID_ROWS`、`FILE_TOO_LARGE`、`UNSUPPORTED_MEDIA_TYPE`。
+- 错误码：`INVALID_FILE`、`INVALID_SHEET`、`INVALID_HEADER_ROW`、`INVALID_MAPPING`、`INVALID_TOKEN`、`TOKEN_EXPIRED`、`TOO_MANY_ROWS`、`TOO_MANY_COLUMNS`、`TOO_MANY_SHEETS`、`TOO_MANY_LINES`、`UNSUPPORTED_EPRJ2`、`UNSUPPORTED_ALTIUM_PCBDOC`、`KICAD_CLI_NOT_CONFIGURED`、`CONVERT_FAILED`、`NO_VALID_ROWS`、`FILE_TOO_LARGE`、`UNSUPPORTED_MEDIA_TYPE`。
 
 curl 示例：
 

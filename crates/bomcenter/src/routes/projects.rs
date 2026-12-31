@@ -26,6 +26,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/projects/{id}/consume", post(consume_project))
         .route("/projects/{id}/unconsume", post(unconsume_project))
+        .route("/projects/{id}/models", get(component_models))
         .route("/projects/{id}/board3d", get(get_board3d))
         .route(
             "/projects/{id}/parts/add-to-library",
@@ -115,6 +116,23 @@ async fn unconsume_project(
     let id = repo::query::parse_path_id(&id, "工程")?;
     let resp = repo::stock::unconsume_project(&state.db, id).await?;
     Ok(Json(resp))
+}
+
+/// 本地 STEP 转换的封装库按工程隔离，缺省时前端使用参数化封装。
+async fn component_models(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    let id = repo::query::parse_path_id(&id, "工程")?;
+    let mut conn = state.db.acquire().await?;
+    repo::projects::ensure_project_exists(&mut conn, id).await?;
+    drop(conn);
+    let path = state.cfg.data_dir.join("models").join(format!("{id}.json"));
+    match tokio::fs::read(path).await {
+        Ok(bytes) => Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Json(serde_json::json!({})).into_response()),
+        Err(err) => Err(AppError::internal("读取封装库", err)),
+    }
 }
 
 /// GET /api/projects/{id}/board3d：返回工程 PCB 3D 模型（直接透传存储的 JSON）。

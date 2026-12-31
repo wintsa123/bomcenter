@@ -80,6 +80,10 @@ export function sourceTypeLabel(type: string | null | undefined): string {
       return 'CADSTAR 原理图';
     case 'cadstar_pcb':
       return 'CADSTAR PCB';
+    case 'geda_sch':
+      return 'gEDA 原理图';
+    case 'kicad_legacy':
+      return 'KiCad 旧版原理图';
     case 'ltspice_sch':
       return 'LTspice 原理图';
     case 'easyeda_sch':

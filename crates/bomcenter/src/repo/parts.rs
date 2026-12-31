@@ -312,6 +312,7 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 /// 排序字段白名单。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartSort {
+    Relevance,
     UpdatedAt,
     Value,
     Category,
@@ -639,24 +640,6 @@ fn push_part_filters(
         qb.push(AVAILABLE_SQL).push(" > 0");
     }
 
-    // q：在 value/mpn/manufacturer/supplier_part/description 上做 ASCII 不区分大小写的子串匹配
-    if let Some(text) = &q.q {
-        if !text.is_empty() {
-            next_cond!();
-            qb.push("(strpos(lower(p.value), lower(")
-                .push_bind(text.clone())
-                .push(")) > 0 OR strpos(lower(p.mpn), lower(")
-                .push_bind(text.clone())
-                .push(")) > 0 OR strpos(lower(p.manufacturer), lower(")
-                .push_bind(text.clone())
-                .push(")) > 0 OR strpos(lower(p.supplier_part), lower(")
-                .push_bind(text.clone())
-                .push(")) > 0 OR strpos(lower(p.description), lower(")
-                .push_bind(text.clone())
-                .push(")) > 0)");
-        }
-    }
-
     if !q.category_ids.is_empty() {
         next_cond!();
         qb.push("p.category_id IN (");
@@ -736,7 +719,7 @@ fn push_part_filters(
 fn push_order(qb: &mut QueryBuilder<'_, Postgres>, sort: PartSort, desc: bool) {
     let dir = if desc { "DESC" } else { "ASC" };
     match sort {
-        PartSort::UpdatedAt => {
+        PartSort::Relevance | PartSort::UpdatedAt => {
             qb.push("p.updated_at ").push(dir).push(", p.id ").push(dir);
         }
         PartSort::Value => {
@@ -804,20 +787,64 @@ pub async fn list_parts(
     let mut conn = pool.acquire().await?;
     let attrs = resolve_attr_filters(&mut conn, &query.attr_filters).await?;
 
+    let mut terms: Vec<_> = query.q.as_deref().unwrap_or_default().split_whitespace()
+        .map(|s| s.to_lowercase().replace(['µ', 'μ'], "u")).collect();
+    terms.sort();
+    terms.dedup();
+    if terms.len() > 16 || terms.iter().map(String::len).sum::<usize>() > 1024 {
+        return Err(AppError::bad_request("INVALID_QUERY", "搜索最多支持 16 个关键词、1024 字节"));
+    }
+    let patterns: Vec<_> = terms.iter().map(|t| format!("%{}%",
+        t.replace('!', "!!").replace('%', "!%").replace('_', "!_"))).collect();
+    let filter = |qb: &mut QueryBuilder<'_, Postgres>| {
+        push_part_filters(qb, query, &attrs);
+        for pattern in &patterns {
+            qb.push(" AND p.search_doc LIKE ").push_bind(pattern.clone()).push(" ESCAPE '!'");
+        }
+    };
+
     // 总数
     let mut count_qb =
         QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM parts p JOIN categories c ON c.id = p.category_id");
-    push_part_filters(&mut count_qb, query, &attrs);
+    filter(&mut count_qb);
     let total: i64 = count_qb.build_query_scalar().fetch_one(&mut *conn).await?;
 
     // 当前页 id（排序键方向 + id 作为 tie-breaker，保证分页稳定）
     let page = query.page.max(1);
     let page_size = query.page_size.clamp(1, 200);
     let offset = (page - 1).saturating_mul(page_size);
-    let mut qb =
-        QueryBuilder::<Postgres>::new("SELECT p.id FROM parts p JOIN categories c ON c.id = p.category_id");
-    push_part_filters(&mut qb, query, &attrs);
+    let mut qb = QueryBuilder::<Postgres>::new("");
+    let rank = !terms.is_empty() && query.sort == PartSort::Relevance;
+    if rank {
+        // BM25 (k1=1.2, b=0.75)。每次查询只计算一次全库文档频率和平均字符长度。
+        qb.push("WITH frequencies AS MATERIALIZED (
+                    SELECT term, count(*)::float8 AS df FROM unnest(")
+            .push_bind(terms.clone()).push("::text[], ").push_bind(patterns.clone())
+            .push("::text[]) AS q(term,pattern)
+                   JOIN parts d ON d.in_library=1 AND d.search_doc LIKE pattern ESCAPE '!'
+                   GROUP BY term) ");
+    }
+    qb.push("SELECT p.id FROM parts p JOIN categories c ON c.id = p.category_id");
+    if rank {
+        qb.push(" CROSS JOIN (SELECT count(*)::float8 AS n, avg(length(search_doc))::float8 AS avgdl
+                     FROM parts WHERE in_library=1) corpus
+                  CROSS JOIN LATERAL (
+                    SELECT sum(ln((n+1)/(df+0.5)) * tf*2.2 /
+                        (tf+1.2*(0.25+0.75*length(p.search_doc)/greatest(avgdl,1)))) AS score
+                    FROM frequencies
+                    CROSS JOIN LATERAL (SELECT (length(p.search_doc) -
+                        length(replace(p.search_doc,term,''))) / length(term) AS tf) hits
+                  ) ranking");
+    }
+    filter(&mut qb);
     qb.push(" ORDER BY ");
+    if rank {
+        let dir = if query.desc { " DESC, " } else { " ASC, " };
+        qb.push("translate(lower(p.value), 'µμ', 'uu') = ANY(")
+            .push_bind(terms.clone()).push(") OR lower(p.mpn) = ANY(")
+            .push_bind(terms.clone()).push(") OR lower(p.supplier_part) = ANY(")
+            .push_bind(terms).push(")").push(dir).push("ranking.score").push(dir);
+    }
     push_order(&mut qb, query.sort, query.desc);
     qb.push(" LIMIT ").push_bind(page_size);
     qb.push(" OFFSET ").push_bind(offset);

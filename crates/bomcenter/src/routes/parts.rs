@@ -105,6 +105,7 @@ fn parse_list_query(pairs: &[(String, String)]) -> Result<PartListQuery, AppErro
                 let t = value.trim();
                 if !t.is_empty() {
                     out.sort = match t {
+                        "relevance" => PartSort::Relevance,
                         "updated_at" => PartSort::UpdatedAt,
                         "value" => PartSort::Value,
                         "category" => PartSort::Category,
@@ -164,6 +165,9 @@ fn parse_list_query(pairs: &[(String, String)]) -> Result<PartListQuery, AppErro
             }
             _ => {}
         }
+    }
+    if out.q.is_some() && !pairs.iter().any(|(k, v)| k == "sort" && !v.is_empty()) {
+        out.sort = PartSort::Relevance;
     }
     Ok(out)
 }

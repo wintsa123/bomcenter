@@ -51,9 +51,9 @@ import {
 } from '../../components/partUtils';
 import './parts.css';
 
-type PartSort = 'updated_at' | 'stock' | 'value' | 'usage_count';
+type PartSort = 'relevance' | 'updated_at' | 'stock' | 'value' | 'usage_count';
 
-const PART_SORTS: PartSort[] = ['updated_at', 'stock', 'value', 'usage_count'];
+const PART_SORTS: PartSort[] = ['relevance', 'updated_at', 'stock', 'value', 'usage_count'];
 
 const SORT_OPTIONS: Array<{ value: PartSort; label: string }> = [
   { value: 'updated_at', label: '更新时间' },
@@ -213,7 +213,7 @@ export default function PartsPage() {
   const [projectId, setProjectId] = useState<number | undefined>(undefined);
   const [attrConds, setAttrConds] = useState<AttrCondition[]>([]);
   const [filterExpanded, setFilterExpanded] = useState(false);
-  const [sort, setSort] = useState<PartSort>('updated_at');
+  const [sort, setSort] = useState<PartSort>('relevance');
   const [order, setOrder] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
@@ -251,7 +251,7 @@ export default function PartsPage() {
       project_id: projectId,
       include_unavailable: true,
       attr: serializeAttrConditions(attrConds),
-      sort,
+      sort: !q && sort === 'relevance' ? 'updated_at' : sort,
       order,
       page,
       page_size: pageSize,
@@ -297,14 +297,14 @@ export default function PartsPage() {
     [facets],
   );
 
-  // 搜索框防抖：输入停止 350ms 后提交（回车 / 点击搜索按钮会立即提交）
+  // 搜索框防抖：输入停止 180ms 后提交（回车 / 点击搜索按钮会立即提交）
   useEffect(() => {
     const next = searchText.trim();
     if (next === q) return undefined;
     const timer = window.setTimeout(() => {
       setQ(next);
       setPage(1);
-    }, 350);
+    }, 180);
     return () => window.clearTimeout(timer);
   }, [searchText, q]);
 
@@ -493,7 +493,7 @@ export default function PartsPage() {
             <Input.Search
               allowClear
               value={searchText}
-              placeholder="搜索型号 / MPN / 立创料号 / 描述…"
+              placeholder="型号、封装或描述，空格组合搜索"
               style={{ width: '100%' }}
               onChange={(event) => {
                 const next = event.target.value;
@@ -554,8 +554,8 @@ export default function PartsPage() {
             }}
           />
           <Select
-            value={sort}
-            options={SORT_OPTIONS}
+            value={!q && sort === 'relevance' ? 'updated_at' : sort}
+            options={q ? [{ value: 'relevance', label: '相关度' }, ...SORT_OPTIONS] : SORT_OPTIONS}
             style={{ width: 112 }}
             onChange={(value: PartSort) => {
               if (!isPartSort(value)) return;

@@ -9,7 +9,7 @@ import type {
 
 /** 上传控件 accept：表格、嘉立创工程与相关压缩包。 */
 export const ACCEPT_IMPORT_FILES =
-  '.csv,.xlsx,.xls,.xlsb,.ods,.epro2,.epro,.eprj3,.zip,.esch,.esch2,' +
+  '.json,.tsv,.csv,.xlsx,.xls,.xlsb,.ods,.epro2,.epro,.eprj3,.zip,.esch,.esch2,' +
   // KiCad 6+ / Eagle / Altium / OrCAD / PADS / DipTrace / CADSTAR / LTspice 等
   '.kicad_pcb,.kicad_sch,.kicad_pro,.sch,.brd,.schdoc,.pcbdoc,.prjpcb,' +
   '.dsn,.asc,.dip,.dch,.csa,.cpa,.ltspice,.pcb,.pcb2,.sol,.fab,.prj,.pcad';

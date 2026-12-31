@@ -10,6 +10,7 @@ import {
   Space,
   Spin,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -984,68 +985,60 @@ export default function ProjectDetailPage() {
         />
       )}
 
-      {assets.length > 0 ? (
-        <div className="panel project-assets-panel">
-          <div className="project-assets-head">
-            <span className="project-assets-title">原理图 / PCB 预览</span>
-            <span className="project-assets-sub">共 {assets.length} 张，点击图片可全屏放大</span>
+      <Tabs key={project.id} defaultActiveKey="bom" items={[
+        { key: 'bom', label: 'BOM 清单', children: <>
+          <div className="bom-stats">
+            <span className="bom-stat">
+              物料数 <b>{formatCount(project.part_count)}</b>
+            </span>
+            <span className="bom-stat">
+              总数量 <b>{formatCount(project.total_qty)}</b>
+            </span>
+            <span className="bom-stat">
+              分类数 <b>{formatCount(project.category_count)}</b>
+            </span>
+            {project.shortage_count > 0 && !isConsumed && (
+              <span className="bom-stat is-shortage">
+                缺料 <b>{formatCount(project.shortage_count)}</b> 行
+              </span>
+            )}
           </div>
-          <AssetGallery projectId={project.id} assets={assets} />
-        </div>
-      ) : (
-        project.source_type.startsWith('jlc') && (
-          <div className="project-assets-empty">
-            该工程没有原理图/PCB 预览图（仅嘉立创工程文件包含）
+
+          {items.length === 0 ? (
+            <div className="panel bom-empty">
+              <Empty description="请通过「导入更新」加载 BOM 明细" />
+            </div>
+          ) : (
+            <div className="bom-grid-panel">
+              <div className="bom-grid-wrap ag-theme-quartz">
+                <AgGridReact<BomItem>
+                  ref={gridRef}
+                  rowData={items}
+                  columnDefs={columnDefs}
+                  defaultColDef={defaultColDef}
+                  getRowId={getRowId}
+                  rowClassRules={rowClassRules}
+                  animateRows={false}
+                  ensureDomOrder
+                  suppressCellFocus
+                  enableCellTextSelection
+                  suppressContextMenu
+                  preventDefaultOnContextMenu
+                  onCellContextMenu={handleCellContextMenu}
+                  theme="legacy"
+                  headerHeight={38}
+                  rowHeight={42}
+                />
+              </div>
+            </div>
+          )}
+        </> },
+        { key: 'assets', label: '原理图 / PCB', children: assets.length ? (
+          <div className="panel project-assets-panel">
+            <AssetGallery projectId={project.id} assets={assets} />
           </div>
-        )
-      )}
-
-      <div className="bom-stats">
-        <span className="bom-stat">
-          物料数 <b>{formatCount(project.part_count)}</b>
-        </span>
-        <span className="bom-stat">
-          总数量 <b>{formatCount(project.total_qty)}</b>
-        </span>
-        <span className="bom-stat">
-          分类数 <b>{formatCount(project.category_count)}</b>
-        </span>
-        {project.shortage_count > 0 && !isConsumed && (
-          <span className="bom-stat is-shortage">
-            缺料 <b>{formatCount(project.shortage_count)}</b> 行
-          </span>
-        )}
-      </div>
-
-      {items.length === 0 ? (
-        <div className="panel bom-empty">
-          <Empty description="请通过「导入更新」加载 BOM 明细" />
-        </div>
-      ) : (
-        <div className="bom-grid-panel">
-          <div className="bom-grid-wrap ag-theme-quartz">
-            <AgGridReact<BomItem>
-              ref={gridRef}
-              rowData={items}
-              columnDefs={columnDefs}
-              defaultColDef={defaultColDef}
-              getRowId={getRowId}
-              rowClassRules={rowClassRules}
-              animateRows={false}
-              ensureDomOrder
-              suppressCellFocus
-              enableCellTextSelection
-              suppressContextMenu
-              preventDefaultOnContextMenu
-              onCellContextMenu={handleCellContextMenu}
-              theme="legacy"
-              headerHeight={38}
-              rowHeight={42}
-            />
-          </div>
-        </div>
-      )}
-
+        ) : <Empty description="当前工程没有原理图或 PCB 预览图" /> },
+      ]} />
 
       <Modal
         open={shortageDialog !== null}
