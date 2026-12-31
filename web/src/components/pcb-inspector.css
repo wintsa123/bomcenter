@@ -11,4 +11,23 @@
 .pcb-full.ant-modal { margin:0; max-width:none; padding:0 }
 .pcb-full .ant-modal-content { height:100dvh; display:flex; flex-direction:column; border-radius:0; padding:12px 20px }
 .pcb-full :is(.ant-modal-body,.pcb-inspect) { display:flex; flex-direction:column; flex:1; min-height:0 }
-.pcb-full .pcb-layout { flex:1; min-height:0 }
+.pcb-full .pcb-layout { position:absolute; inset:0; height:100% }
+.pcb-modal .ant-modal-title { padding-right:64px }
+.pcb-toggle { position:absolute; top:16px; right:54px }
+.pcb-toggle button { width:32px!important; height:32px; font-size:17px; color:#556274 }
+.drawing-window .ant-image-preview-img { max-height:85vh; max-width:90vw }
+.ant-image-preview-footer:has(.drawing-toggle) { left:0; right:0; transform:none; pointer-events:none }
+.ant-image-preview-footer:has(.drawing-toggle) > * { pointer-events:auto }
+.drawing-toggle { position:fixed; top:32px; right:82px }
+.drawing-toggle button { color:white; width:44px!important; height:44px; font-size:20px; background:#0003; border-radius:50% }
+.drawing-toggle button:hover { color:white!important; background:#0006!important }
+.pcb-viewport { position:relative; min-height:0 }
+.pcb-full .pcb-viewport { display:flex; flex:1 }
+.pcb-layout text.pcb-ref { pointer-events:visiblePainted }
+.pcb-info { position:absolute; right:10px; top:10px; max-width:min(300px,45%); max-height:90%; overflow:auto; padding:10px 12px; border-radius:8px; background:#102433ef; color:#cee3f4; border:1px solid #ffffff40; font-size:12px; pointer-events:none; overflow-wrap:anywhere }
+.pcb-info strong { color:white; font-size:14px }
+.pcb-info.locked { pointer-events:auto }
+.pcb-pin-info { color:#fff475; font-weight:bold }
+.pcb-pin-list { margin-top:6px }
+.pcb-pin-list button { display:grid; grid-template-columns:26px 1fr 1.4fr; width:100%; gap:6px; border:none; border-top:1px solid #ffffff20; padding:5px; cursor:pointer; text-align:left; font:inherit; color:inherit; background:transparent }
+.pcb-pin-list button:is(:hover,.selected) { color:#fff475; background:#ffffff18 }

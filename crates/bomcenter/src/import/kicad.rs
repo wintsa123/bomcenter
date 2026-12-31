@@ -542,11 +542,13 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
     };
     let mut pads = Vec::new();
     let mut pins = Vec::new();
+    let mut pin_names = Vec::new();
     for via in root.children("via") {
         if let Some(at)=via.child("at") {
             let size=via.child("size").and_then(|v|v.f64_at(1)).unwrap_or(0.);
             let drill=via.child("drill").and_then(|v|v.f64_at(1)).unwrap_or(0.);
             pads.push([at.f64_at(1).unwrap_or(0.),at.f64_at(2).unwrap_or(0.),size,size,0.,drill,0.]);
+            pin_names.push(None);
             pins.push((String::new(),String::new(),net_name(via)));
         }
     }
@@ -635,6 +637,7 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
                 let drill=pad.child("drill").and_then(|v|v.f64_at(1).or_else(||v.f64_at(2))).unwrap_or(0.);
                 let layer=if drill>0. {12.} else if side=="bottom" {2.} else {1.};
                 pads.push([fx+px*c+py*s,fy+py*c-px*s,pw,ph,prot,drill,layer]);
+                pin_names.push(pad.child("pinfunction").and_then(|v|v.atom_at(1)).map(str::to_owned));
                 pins.push((refdes.clone(),pad.atom_at(1).unwrap_or_default().to_string(),net_name(pad)));
             }
         }
@@ -751,6 +754,7 @@ pub fn parse_kicad_pcb(text: &str) -> Result<EdaParsed, AppError> {
         value["layers"]=serde_json::json!(layers);
         value["pads"]=serde_json::json!(pads);
         value["pins"]=serde_json::json!(pins);
+        value["pin_names"]=serde_json::json!(pin_names);
         value["traces"]=serde_json::json!(traces);
         value["trace_nets"]=serde_json::json!(trace_nets);
         parsed.board_model = Some(value);

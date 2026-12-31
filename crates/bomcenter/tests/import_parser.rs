@@ -1309,12 +1309,13 @@ fn kicad_routes_and_rotated_pad_share_net() {
     let board = br#"(kicad_pcb (net 1 "TX")
       (gr_rect (start 10 20) (end 30 40) (layer "Edge.Cuts"))
       (footprint "R0603" (at 20 30 90) (property "Reference" "R1") (property "Value" "1k")
-        (pad "1" smd rect (at 1 0 90) (size 1 1) (net 1 "TX")))
+        (pad "1" smd rect (at 1 0 90) (size 1 1) (pinfunction "IO0") (net 1 "TX")))
       (segment (start 20 29) (end 25 29) (width 0.2) (layer "F.Cu") (net 1)))"#;
     let parsed=parse_upload(&test_cfg(),"board.kicad_pcb",board).unwrap();
     let model=parsed.board_model.unwrap();
     assert_eq!(parsed.assets[0].doc_uuid,"board-0");
     assert_eq!(model["pins"][0][2],"TX");
     assert_eq!(model["trace_nets"][0],"TX");
+    assert_eq!(model["pin_names"][0],"IO0");
     assert_eq!(model["pads"][0][1],model["traces"][0][1]);
 }

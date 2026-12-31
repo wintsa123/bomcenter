@@ -6,11 +6,12 @@
 
 ## 管理员登录
 
-除 `GET /api/health` 和登录接口外，业务 API 均需携带登录 Cookie。MCP 继续使用独立令牌。
+除 `GET /api/health`、初始化状态和登录接口外，业务 API 均需携带登录 Cookie。MCP 继续使用独立令牌。
 
 | 方法 | 路径 | 用法 |
 | --- | --- | --- |
-| POST | `/api/auth/login` | 提交 `{"username":"admin","password":"admin"}`，首次登录后请修改密码。成功返回 204 并设置有效期 7 天的 HttpOnly Cookie |
+| GET | `/api/auth/setup` | 返回布尔值，`true` 表示尚未创建管理员 |
+| POST | `/api/auth/login` | 提交 `username` 和 `password`。首次提交会注册唯一管理员，后续提交仅验证登录。成功返回 204 并设置有效期 7 天的 HttpOnly Cookie |
 | GET | `/api/auth/session` | 已登录返回 204，未登录返回 401 |
 | POST | `/api/auth/password` | 提交 `password` 和 `new_password`。新密码至少 8 个字符，最多 256 字节。成功后所有会话失效 |
 | POST | `/api/auth/logout` | 退出当前会话，返回 204 |
@@ -345,7 +346,7 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 
 ### PCB 3D 模型 `GET /api/projects/{id}/board3d`
 
-可选字段包括图纸标识 `doc_uuid`、拼板位移数组 `offsets`（毫米）、与焊盘和走线逐项对应的 `pins`、`trace_nets`，以及图层 `layers` 和覆铜 `zones`。元件的 `code` 为立创料号。
+可选字段包括图纸标识 `doc_uuid`、拼板位移数组 `offsets`（毫米）、与焊盘和走线逐项对应的 `pins`、`trace_nets`，与焊盘对应的可选引脚名 `pin_names`，以及图层 `layers` 和覆铜 `zones`。元件的 `code` 为立创料号。
 
 响应 `Board3dModel`（单位 mm，原点在板框左下角，x 向右、y 向上）：
 

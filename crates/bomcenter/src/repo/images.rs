@@ -264,7 +264,25 @@ pub async fn get_or_fetch(
         ));
     };
     drop(conn);
-    if let Some(row) = load_row(pool, part_id).await? {
+    let cached = load_row(pool, part_id).await?;
+    if let Some(row) = cached.as_ref().filter(|r| r.status == "ok") {
+        if row.source == "upload" || core.in_library != 0 {
+            return Ok(cached.map(|r| ImageData { mime:r.mime, data:r.data }));
+        }
+    }
+    // 工程专用记录可能与已入库物料 ID 不同。仅按精确料号或同厂同型号同封装借图。
+    if core.in_library == 0 {
+        let shared: Option<(String,Vec<u8>)> = sqlx::query_as(
+            "SELECT i.mime,i.data FROM parts p JOIN part_images i ON p.id=i.part_id
+             WHERE p.in_library=1 AND i.status='ok' AND i.source='jlc' AND
+             ((upper($1) ~ '^C[0-9]+$' AND upper(p.supplier_part)=upper($1)) OR
+              ($1='' AND $2<>'' AND $3<>'' AND p.mpn=$2 AND p.manufacturer=$3 AND p.package=$4))
+             ORDER BY i.updated_at DESC LIMIT 1")
+            .bind(core.supplier_part.trim()).bind(&core.mpn).bind(&core.manufacturer).bind(&core.package)
+            .fetch_optional(pool).await?;
+        if let Some((mime,data)) = shared {return Ok(Some(ImageData {mime,data}));}
+    }
+    if let Some(row) = cached {
         if row.is_fresh(Utc::now()) {
             return Ok((row.status == "ok").then_some(ImageData { mime: row.mime, data: row.data }));
         }

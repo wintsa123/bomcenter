@@ -3,7 +3,7 @@
   <h1>BOM 配件库</h1>
   <p><strong>管理手头的元器件，核对下一块板子还缺什么。</strong></p>
   <p>
-    <a href="VERSION"><img alt="版本 0.4.5" src="https://img.shields.io/badge/bomcenter-0.4.5-2563eb?style=flat-square" /></a>
+    <a href="VERSION"><img alt="版本 0.4.6" src="https://img.shields.io/badge/bomcenter-0.4.6-2563eb?style=flat-square" /></a>
     <a href="#部署与维护"><img alt="PostgreSQL 16 + pgvector" src="https://img.shields.io/badge/PostgreSQL_16-pgvector-336791?style=flat-square&amp;logo=postgresql&amp;logoColor=white" /></a>
     <a href="https://hub.docker.com/r/wintsa/bomcenter"><img alt="Docker Hub" src="https://img.shields.io/badge/Docker_Hub-wintsa%2Fbomcenter-0e7490?style=flat-square&amp;logo=docker&amp;logoColor=white" /></a>
     <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" /></a>
@@ -43,7 +43,7 @@ docker compose --env-file docker/.env -f docker/docker-compose.hub.yml up -d --w
 打开 **[http://localhost:18086](http://localhost:18086)**。部署在 NAS 上时，将 `localhost` 换成 NAS 的局域网地址。
 
 > [!IMPORTANT]
-> 首次登录用户名和密码均为 `admin`。请立即前往 **设置 → 账号** 修改密码，再开放网络访问。详见[安全说明](#安全说明)。
+> 首次访问请在登录页自定用户名和密码，点击 **创建管理员并登录**。首位提交者将成为唯一管理员，请在受信任的网络中完成注册后再开放访问。详见[安全说明](#安全说明)。
 
 ## 使用说明
 
@@ -85,7 +85,7 @@ docker compose --env-file docker/.env -f docker/docker-compose.hub.yml up -d --w
 - **不支持 `.eprj2` / `.eprj`**：请先在嘉立创 EDA 中导出为 `.epro2` 再上传。
 - 无需列映射：器件（DEVICE）与原理图页上的位号（SCH_PAGE 的 COMPONENT）会自动合并成 BOM 行；器件自带 `Description`/`tags` 中的属性会自动抽取为物料属性；分类按标签和位号自动归类。解析结果同样可以预览，再选择新建/覆盖/合并工程。
 
-### 导入 KiCad / Eagle / Altium 等 EDA 工程（0.4.5）
+### 导入 KiCad / Eagle / Altium 等 EDA 工程（0.4.6）
 
 - **KiCad**：直接上传 `.kicad_pcb`、`.kicad_sch`，或打包的 `.zip`（含原理图 + PCB）。原理图给 BOM（Reference/Value/Footprint/MPN/LCSC Part 等属性），PCB 给板框（Edge.Cuts）与元件位置/封装尺寸用于 3D 预览；`.kicad_pcb` 单独上传时用 PCB 封装生成 BOM。
 - **Eagle**：上传 `.sch`（BOM）或 `.brd`（BOM + 3D）或 `.zip`；封装名、焊盘尺寸与 layer 20 板框自动识别。
@@ -128,7 +128,7 @@ docker compose --env-file docker/.env -f docker/docker-compose.hub.yml up -d --w
 
 ### 物料库与 BOM 编辑
 
-- **物料库**勾选卡片后，底部浮窗显示本页全选、数量和批量操作。确认批量删除后清零库存并保留工程和流水。缩略图与详情共享图片缓存，加载期间或无图时显示型号。
+- **物料库**勾选卡片后，底部浮窗显示本页全选、数量和批量操作。确认批量删除后清零库存并保留工程和流水。缩略图和工程物料详情共享图片缓存，加载期间或无图时显示型号。
 - **工程标签**显示直接引用该物料的工程，以及数值和耐压均一致的其他工程。悬停可查看完整名单及匹配原因。规格匹配仅供查找，不参与库存扣减，装配前仍需核对封装等参数。
 - **搜索** 支持空格组合，例如 `10μF 1206`。关键词必须全部命中，完整型号和料号优先，其余结果按 BM25 相关度排列。可改按库存或更新时间排序。
 - **筛选与详情** 按分类、厂家、封装、所属工程和电气属性查找元件。打开卡片即可查看位号、用量和库存流水，也可以上传图片或调整库存。
@@ -141,13 +141,13 @@ docker compose --env-file docker/.env -f docker/docker-compose.hub.yml up -d --w
 
 点击卡片进入工程，长按拖动可调整顺序。松手后自动保存，其他设备刷新后也会看到新顺序。卡片上的「BOM 入库」、编辑和删除可以直接操作。删除工程需二次确认。
 
-BOM 清单支持全屏查看。分类、封装、厂家、装配和确认状态可以按实际值多选，数量和库存按数字条件筛选。点击「退出全屏」可回到原布局，筛选条件会保留。
+BOM 清单支持全屏查看。分类可按实际值多选。封装、厂家、装配和确认状态均可组合使用关键词和勾选，数量和库存按数字条件筛选。点击「退出全屏」可回到原布局，筛选条件会保留。
 
 ### 原理图与 PCB 预览
 
 有图纸时优先打开「原理图 / PCB」，无图纸时直接显示「BOM 清单」。
 
-点击带布线数据的嘉立创或 KiCad PCB 可打开只读查看器。滚轮缩放，拖动平移，悬停查看位号、引脚和网络，点击锁定高亮。可以全屏查看、隐藏图层或切回原图。嘉立创规则拼板按行列和间距展开，BOM 仍按原文件统计。旋转、镜像拼板和工艺边可能无法完整还原。
+点击带布线数据的嘉立创或 KiCad PCB 可打开只读查看器。悬停元件查看型号和封装，点击锁定后可在引脚列表中选择网络。放大到 300% 可查看焊盘的脚号、引脚名和网络名。引脚名来自嘉立创符号库或 KiCad 的 `pinfunction`，缺少数据时只展示已有内容。滚轮缩放，拖动平移，悬停查看位号、引脚和网络，点击锁定高亮。可以全屏查看、隐藏图层或切回原图。嘉立创规则拼板按行列和间距展开，BOM 仍按原文件统计。旋转、镜像拼板和工艺边可能无法完整还原。
 
 旧版导入的嘉立创工程如果缺少 PCB 预览，可备份数据库后运行 `docker compose run --rm --no-deps bomcenter --repair-pcb-previews`。该命令使用已保存的 PCB 模型补图，保留现有图片和 BOM。
 
@@ -197,7 +197,7 @@ docker cp "$work/models" bomcenter:/data/
 
 ### 筛选参数速查
 
-`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`stock`（`in`/`low`/`out`/`over`/`all`）、`include_unavailable`、`in_stock`、`attr`、`sort`（含 `available`/`stock`/`reserved`）、`order`、`page`、`page_size`。0.4.5：默认只列已入库（`in_library=true`）且可用量 > 0 的物料；传 `stock=all` 或 `include_unavailable=true` 可包含可用量 ≤ 0 的物料。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
+`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`stock`（`in`/`low`/`out`/`over`/`all`）、`include_unavailable`、`in_stock`、`attr`、`sort`（含 `available`/`stock`/`reserved`）、`order`、`page`、`page_size`。0.4.6：默认只列已入库（`in_library=true`）且可用量 > 0 的物料；传 `stock=all` 或 `include_unavailable=true` 可包含可用量 ≤ 0 的物料。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
 
 </details>
 
@@ -205,7 +205,7 @@ docker cp "$work/models" bomcenter:/data/
 
 | 服务 | 镜像 | 持久化 |
 | --- | --- | --- |
-| 应用 | `wintsa/bomcenter:0.4.5` | `bomcenter_bomcenter-data` 保存上传暂存 |
+| 应用 | `wintsa/bomcenter:0.4.6` | `bomcenter_bomcenter-data` 保存上传暂存 |
 | 数据库 | `pgvector/pgvector:pg16` | `bomcenter_postgres-data` 保存物料、库存、工程、图片和设置 |
 
 数据库仅在 Compose 网络内开放。应用启动时启用 `vector` 和 `pg_trgm` 扩展。物料库搜索使用 PostgreSQL 的三元组索引和 BM25 排序，无需外部嵌入模型。自建数据库时提供 `DATABASE_URL`，提前安装这两个扩展。
@@ -249,10 +249,10 @@ docker compose -f docker/docker-compose.yml exec -T db pg_dump -U bomcenter -Fc 
 | `BOM_STAGING_TTL_SECS` | `86400` | 导入暂存文件保留秒数（24 小时），非法值回退默认值 |
 | `BOM_MODEL_FETCH` | `1` | 设为 `0` 关闭在线模型下载，保留缓存读取 |
 | `BOM_MODEL_PROXY` | 空 | 在线模型下载使用的代理地址 |
-| `BOM_IMAGE_FETCH` | `1`（默认，开启）/`0`（关闭外网抓取） | 0.4.5：是否允许从 LCSC/JLCPCB 抓取物料图片（离线/内网环境可关闭） |
-| `BOM_KICAD_CLI` | 可选的 `kicad-cli` 路径；`off`/`false` 禁用 | 0.4.5：外部 KiCad 11+ 命令行转换器（OrCAD/PADS/DipTrace/CADSTAR 等格式）；未设置时依次查找 `/opt/kicad/bin`、`/usr/bin`、`/usr/local/bin` 与 PATH |
+| `BOM_IMAGE_FETCH` | `1`（默认，开启）/`0`（关闭外网抓取） | 0.4.6：是否允许从 LCSC/JLCPCB 抓取物料图片（离线/内网环境可关闭） |
+| `BOM_KICAD_CLI` | 可选的 `kicad-cli` 路径；`off`/`false` 禁用 | 0.4.6：外部 KiCad 11+ 命令行转换器（OrCAD/PADS/DipTrace/CADSTAR 等格式）；未设置时依次查找 `/opt/kicad/bin`、`/usr/bin`、`/usr/local/bin` 与 PATH |
 | `BOM_BASE_PATH` | 空 | 部署在子路径时的网关前缀（如 `/app/bomcenter`），Docker 默认留空 |
-| `BOM_VERSION` | 编译时的 crate 版本（`0.4.5`） | `/api/health` 返回的 `version` 字段 |
+| `BOM_VERSION` | 编译时的 crate 版本（`0.4.6`） | `/api/health` 返回的 `version` 字段 |
 | `BOM_SOCKET` | 未设置 | 设置后改为只监听 Unix Socket（供网关转发）；Docker 不使用 |
 | `BOM_HEALTHCHECK_ADDR` | 未设置 | 仅 `--healthcheck` 使用：覆盖探测地址（`host:port`）；默认取 `BOM_BIND` 的端口并走 `127.0.0.1` |
 | `TZ` | `Asia/Shanghai`（Compose 中设置） | 仅影响日志时间等本地时间显示；distroless 镜像自带 `zoneinfo`（`/usr/share/zoneinfo`） |
@@ -261,7 +261,7 @@ Compose 文件里已写入 `BOM_BIND=0.0.0.0:8080`、`BOM_DATA_DIR=/data`、`BOM
 
 ### 健康检查
 
-- `GET /api/health` 返回 `{"status":"ok","version":"0.4.5","time":"<RFC3339>"}`。
+- `GET /api/health` 返回 `{"status":"ok","version":"0.4.6","time":"<RFC3339>"}`。
 - 镜像内置 `HEALTHCHECK`：每 30 秒执行 `/app/bomcenter --healthcheck`（向 `BOM_BIND` 的端口发 `GET /api/health`，2xx 退出 0），超时 5 秒，启动宽限 10 秒，连续 3 次失败标记 unhealthy。运行镜像里没有 `curl` / `sh`，探活由二进制自己完成。
 - `docker compose -f docker/docker-compose.yml ps` 的 STATUS 列会显示 `healthy`；注意健康检查访问的是容器内 8080，改映射端口不影响它。
 - 手工探活也可以在宿主机做：`curl -fsS http://127.0.0.1:18086/api/health`。
@@ -313,7 +313,7 @@ docker compose -f docker/docker-compose.yml logs -f --tail 200 bomcenter
 
 - 容器内**没有 shell / curl / 包管理器**：`docker exec -it bomcenter sh` 不可用，排错请看 `docker logs`，健康检查用二进制自带的 `--healthcheck`（见[健康检查](#健康检查)）。
 - 容器以 **UID/GID 10001** 运行（distroless 的 `/etc/passwd` 里没有该用户，直接用数字 UID）；已有数据卷里的文件属主就是 10001，所以从 0.2.0 升级不需要改卷权限。
-- 若需要自行验证镜像里没有源码：`docker export $(docker create bomcenter:0.4.5) | tar -t | grep -E '\.(rs|ts|tsx|map|toml|lock)$'`（应无输出）。
+- 若需要自行验证镜像里没有源码：`docker export $(docker create bomcenter:0.4.6) | tar -t | grep -E '\.(rs|ts|tsx|map|toml|lock)$'`（应无输出）。
 
 </details>
 
@@ -330,14 +330,14 @@ docker compose -f docker/docker-compose.yml down
 docker compose -f docker/docker-compose.yml down -v
 
 # 删除镜像
-docker image rm bomcenter:0.4.5
+docker image rm bomcenter:0.4.6
 ```
 
 </details>
 
 ## 安全说明
 
-- **单管理员登录**。从旧版本升级时也会创建管理员账号。密码使用 PBKDF2-HMAC-SHA256 加盐保存。登录有效期为 7 天，修改密码后所有会话立即失效。请限制访问范围并使用 HTTPS。
+- **单管理员登录**。从 0.4.5 升级时，未改密的默认账号将回到首次注册状态，已改密的账号保留原登录方式。密码使用 PBKDF2-HMAC-SHA256 加盐保存。登录有效期为 7 天，修改密码后所有会话立即失效。请限制访问范围并使用 HTTPS。
 - **MCP 令牌等同站点写权限**（可保存工程），请勿泄露；怀疑泄露时在「设置 → MCP 接入」轮换令牌，不用时关闭 MCP 开关。
 - **公网暴露前**必须放在带认证的反向代理（如 Nginx Basic Auth / Authelia / 企业 SSO 网关）之后，并启用 HTTPS；建议保持容器端口只映射到内网地址或本机（如 `127.0.0.1:18086:8080`）再由反代转发。
 - 上传大小默认限制 32 MB（`BOM_MAX_UPLOAD_MB`），单次只能上传一个文件；zip 解析有防 zip-bomb 的大小/条目限制（见 [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md#限制与安全)）。文件类型按扩展名与内容（zip 魔数、文本探测）校验，暂存文件按 `BOM_STAGING_TTL_SECS` 过期清理。
@@ -361,7 +361,7 @@ docker image rm bomcenter:0.4.5
 
 ```
 bomcenter/
-├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.4.5）
+├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.4.6）
 ├── crates/bomcenter/
 │   ├── Cargo.toml
 │   ├── migrations/0001_postgres.sql    # PostgreSQL 初始表结构
@@ -372,7 +372,7 @@ bomcenter/
 │   ├── Dockerfile                      # 多阶段构建：web -> server -> runtime（distroless，只拷贝编译产物）
 │   ├── docker-compose.yml              # 开发/自建镜像（build + 端口 + 卷）
 │   ├── docker-compose.deploy.yml       # 纯部署（无 build，供离线 docker load 后使用）
-│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.4.5）
+│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.4.6）
 ├── scripts/
 │   ├── build-web.sh                    # npm ci + npm run build
 │   ├── build-server.sh                 # cargo build --release --locked -p bomcenter

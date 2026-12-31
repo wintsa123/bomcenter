@@ -46,11 +46,15 @@
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.parts-cat-chips:hover, .parts-cat-chips:focus-within {
+  scrollbar-color: #b5c2d4 transparent;
 }
 .parts-cat-chips::-webkit-scrollbar {
   height: 6px;
 }
-.parts-cat-chips::-webkit-scrollbar-thumb {
+.parts-cat-chips:hover::-webkit-scrollbar-thumb, .parts-cat-chips:focus-within::-webkit-scrollbar-thumb {
   background: #cbd5e1;
   border-radius: 999px;
 }
@@ -151,7 +155,9 @@
   max-width: 100%;
   margin-top: 16px;
   padding-bottom: 4px;
-  overflow-x: auto;
+}
+.parts-result-bar ~ .parts-pagination {
+  padding-bottom: calc(104px + env(safe-area-inset-bottom));
 }
 .parts-pagination .ant-pagination {
   flex-wrap: wrap;

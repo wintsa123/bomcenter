@@ -11,7 +11,15 @@ use ring::{digest, pbkdf2};
 use uuid::Uuid;
 
 pub fn public() -> Router<AppState> {
-    Router::new().route("/auth/login", post(login))
+    Router::new()
+        .route("/auth/login", post(login))
+        .route("/auth/setup", get(setup))
+}
+async fn setup(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
+    let pending: bool = sqlx::query_scalar("SELECT username IS NULL FROM admin_account")
+        .fetch_one(&state.db)
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(pending)))
 }
 pub fn private() -> Router<AppState> {
     Router::new()
@@ -74,14 +82,40 @@ struct Change {
 
 async fn authenticate(
     state: &AppState,
+    username: Option<&str>,
     password: String,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, AppError> {
     let mut tx = state.db.begin().await?;
-    let (salt, stored, blocked): (Vec<u8>, Vec<u8>, bool) = sqlx::query_as(
-        "SELECT salt,password_hash,coalesce(retry_at>now(),false) FROM admin_account FOR UPDATE",
+    let (salt, stored, blocked, registered): (Vec<u8>, Vec<u8>, bool, Option<String>) = sqlx::query_as(
+        "SELECT salt,password_hash,coalesce(retry_at>now(),false),username FROM admin_account FOR UPDATE",
     )
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(name) = username {
+        if name.is_empty()
+            || name.chars().count() > 64
+            || password.trim().is_empty()
+            || password.len() > 256
+        {
+            return Err(AppError::bad_request(
+                "INVALID_ACCOUNT",
+                "请填写用户名和密码，用户名最多 64 个字符，密码最多 256 字节",
+            ));
+        }
+        if registered.is_none() {
+            sqlx::query("UPDATE admin_account SET username=$1")
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+            save_password(&mut tx, password).await?;
+            return Ok(tx);
+        }
+        if registered.as_deref() != Some(name) {
+            return Err(AppError::unauthorized("INVALID_LOGIN", "用户名或密码错误"));
+        }
+    } else if registered.is_none() {
+        return Err(expired());
+    }
     if blocked {
         return Err(AppError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -128,10 +162,7 @@ async fn login(
     State(state): State<AppState>,
     Json(body): Json<Login>,
 ) -> Result<Response, AppError> {
-    if body.username != "admin" {
-        return Err(AppError::unauthorized("INVALID_LOGIN", "用户名或密码错误"));
-    }
-    let mut tx = authenticate(&state, body.password).await?;
+    let mut tx = authenticate(&state, Some(body.username.trim()), body.password).await?;
     let key = Uuid::new_v4().simple().to_string();
     sqlx::query("DELETE FROM admin_sessions WHERE expires<=now()")
         .execute(&mut *tx)
@@ -163,7 +194,16 @@ async fn change(
             "新密码需至少 8 个字符、最多 256 字节，且与旧密码不同",
         ));
     }
-    let mut tx = authenticate(&state, body.password).await?;
+    let mut tx = authenticate(&state, None, body.password).await?;
+    save_password(&mut tx, body.new_password).await?;
+    tx.commit().await?;
+    Ok(cookie("", 0))
+}
+
+async fn save_password(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    password: String,
+) -> Result<(), AppError> {
     let salt = Uuid::new_v4();
     let stored = tokio::task::spawn_blocking(move || {
         let mut out = [0; 32];
@@ -171,21 +211,20 @@ async fn change(
             pbkdf2::PBKDF2_HMAC_SHA256,
             600000.try_into().unwrap(),
             salt.as_bytes(),
-            body.new_password.as_bytes(),
+            password.as_bytes(),
             &mut out,
         );
         out
     })
     .await
     .map_err(|e| AppError::internal("更新密码", e))?;
-    sqlx::query("UPDATE admin_account SET salt=$1,password_hash=$2")
+    sqlx::query("UPDATE admin_account SET salt=$1,password_hash=$2,failures=0,retry_at=NULL")
         .bind(salt.as_bytes().as_slice())
         .bind(stored.as_slice())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query("DELETE FROM admin_sessions")
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
-    Ok(cookie("", 0))
+    Ok(())
 }

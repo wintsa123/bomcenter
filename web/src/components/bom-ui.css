@@ -77,7 +77,8 @@
   gap: 6px;
   width: 150px;
 }
-.part-drawer-thumb {
+.part-thumb.part-drawer-thumb {
+  flex-shrink: 0;
   width: 150px;
   height: 150px;
   border: 1px solid #e5e9f0;

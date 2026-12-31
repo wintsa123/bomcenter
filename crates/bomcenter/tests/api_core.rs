@@ -2601,13 +2601,14 @@ async fn admin_session_and_order_validation() {
         app.clone().oneshot(request)
     };
     assert_eq!(call("/api/projects","",None).await.unwrap().status(),401);
-    let login = json!({"username":"admin","password":"admin"});
+    let login = json!({"username":"新管理员","password":"first-login"});
     let response = call("/api/auth/login","",Some(login.clone())).await.unwrap();
     assert_eq!(response.status(),204);
     let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
     assert_eq!(call("/api/projects",cookie,None).await.unwrap().status(),200);
     assert_eq!(call("/api/projects/order",cookie,Some(json!([1,1]))).await.unwrap().status(),409);
-    let change = json!({"password":"admin","new_password":"temporary-test-password"});
+    assert_eq!(call("/api/auth/login","",Some(json!({"username":"other","password":"first-login"}))).await.unwrap().status(),401);
+    let change = json!({"password":"first-login","new_password":"temporary-test-password"});
     assert_eq!(call("/api/auth/password",cookie,Some(change)).await.unwrap().status(),204);
     assert_eq!(call("/api/projects",cookie,None).await.unwrap().status(),401);
     assert_eq!(call("/api/auth/login","",Some(login)).await.unwrap().status(),401);

@@ -399,6 +399,7 @@ export interface Board3dModel {
   doc_uuid?: string;
   offsets?: [number, number][];
   pins?: [string, string, string][];
+  pin_names?: (string | null)[];
   trace_nets?: string[];
   layers?: Record<number, string>;
   zones?: [number, string, string][];

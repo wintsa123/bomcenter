@@ -1,7 +1,7 @@
 import { AG_GRID_LOCALE_ZH_CN } from '@ag-grid-community/locale';
 import { choiceFilter } from './ChoiceFilter';
 import FullToggle from '../../components/FullToggle';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   App,
@@ -258,7 +258,6 @@ export default function ProjectDetailPage() {
     window.addEventListener('keydown',exit);
     return () => window.removeEventListener('keydown',exit);
   },[full]);
-  const gridRef = useRef<AgGridReact<BomItem>>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   // ---- 库存扣减 / 状态切换 ----
@@ -976,7 +975,7 @@ export default function ProjectDetailPage() {
       <Tabs key={project.id} defaultActiveKey={assets.length ? 'assets' : 'bom'} items={[
         { key: 'assets', label: '原理图 / PCB', children: assets.length ? (
           <div className="panel project-assets-panel">
-            <AssetGallery interactive={project.has_board_model} projectId={project.id} assets={assets} />
+            <AssetGallery items={items} interactive={project.has_board_model} projectId={project.id} assets={assets} />
           </div>
         ) : <Empty description="当前工程没有原理图或 PCB 预览图" /> },
         { key: 'bom', label: 'BOM 清单', children: <>
@@ -987,12 +986,11 @@ export default function ProjectDetailPage() {
           ) : (
             <div className={full ? 'bom-grid-panel is-full' : 'bom-grid-panel'}>
               <div className="bom-grid-toolbar">
-                <Button type="text" size="small" onClick={()=>gridRef.current?.api.setFilterModel(null)}>清除全部筛选</Button>
+                <strong>BOM 清单</strong>
                 <FullToggle full={full} toggle={()=>setFull(!full)} />
               </div>
               <div className="bom-grid-wrap ag-theme-quartz">
                 <AgGridReact<BomItem>
-                  ref={gridRef}
                   localeText={AG_GRID_LOCALE_ZH_CN}
                   enableFilterHandlers
                   rowData={items}

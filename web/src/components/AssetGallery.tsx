@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react';
 import { Image } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import { projectAssetUrl } from '../api/client';
-import type { ProjectAssetMeta } from '../api/types';
+import FullToggle from './FullToggle';
+import type { BomItem, ProjectAssetMeta } from '../api/types';
 
 /** 资产类型顺序：原理图 → PCB → 面板 → 其他（未知类型排在最后）。 */
 const KIND_ORDER = ['schematic', 'pcb', 'panel', 'other'] as const;
@@ -68,6 +69,7 @@ export function formatAssetMeta(
 
 export interface AssetGalleryProps {
   interactive?: boolean;
+  items: BomItem[];
   projectId: number;
   assets: ProjectAssetMeta[];
 }
@@ -85,7 +87,8 @@ interface AssetGroup {
  * - 每张卡片提供下载链接；
  * - assets 为空时返回 null，由调用方决定是否展示空状态说明。
  */
-export default function AssetGallery({ projectId, assets, interactive }: AssetGalleryProps) {
+export default function AssetGallery({ projectId, assets, interactive, items }: AssetGalleryProps) {
+  const [expanded,setExpanded] = useState(false);
   const [selected, setSelected] = useState<ProjectAssetMeta>();
   const groups = useMemo<AssetGroup[]>(() => {
     const map = new Map<string, ProjectAssetMeta[]>();
@@ -114,14 +117,18 @@ export default function AssetGallery({ projectId, assets, interactive }: AssetGa
 
   return (
     <div className="asset-gallery">
-      {selected && <PcbInspector projectId={projectId} asset={selected} onClose={() => setSelected(undefined)} />}
+      {selected && <PcbInspector items={items} projectId={projectId} asset={selected} onClose={() => setSelected(undefined)} />}
       {groups.map((group) => (
         <div className="asset-group" key={group.kind}>
           <div className="asset-group-head">
             <span className="asset-group-title">{group.label}</span>
             <span className="asset-group-count">{group.assets.length} 张</span>
           </div>
-          <Image.PreviewGroup>
+          <Image.PreviewGroup preview={{
+            rootClassName:expanded ? 'drawing-full' : 'drawing-window',
+            onVisibleChange:open=>{if(!open) setExpanded(false);},
+            toolbarRender:toolbar=><><div className="drawing-toggle"><FullToggle iconOnly full={expanded} toggle={()=>setExpanded(!expanded)} /></div>{toolbar}</>,
+          }}>
             <div className="asset-grid">
               {group.assets.map((asset) => {
                 const inspect = interactive && asset.kind === 'pcb';

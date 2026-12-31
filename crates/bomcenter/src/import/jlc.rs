@@ -96,6 +96,7 @@ struct PageData {
 #[derive(Debug, Default)]
 struct RawParse {
     devices: HashMap<String, DeviceMeta>,
+    symbols: HashMap<String, HashMap<String, String>>,
     pages: Vec<PageData>,
     bad_lines: usize,
     /// 文档标题：uuid -> (docType, title)。用于把 IMAGE/<uuid>.webp 映射为原理图/PCB。
@@ -137,6 +138,8 @@ fn parse_device_meta(body: &Value) -> DeviceMeta {
 fn parse_stream(stream: &str, state: &mut RawParse) {
     let mut current_page: Option<usize> = None;
     let mut current_device: Option<String> = None;
+    let mut symbol = None;
+    let mut pin_attrs = HashMap::<(String,String),(String,String)>::new();
 
     for raw_line in stream.lines() {
         let line = raw_line.trim();
@@ -192,6 +195,7 @@ fn parse_stream(stream: &str, state: &mut RawParse) {
             };
             current_page = None;
             current_device = None;
+            symbol = (doc_type == "SYMBOL").then(|| uuid.to_lowercase());
             if doc_type == "SCH_PAGE" {
                 state.pages.push(PageData {
                     uuid,
@@ -221,6 +225,19 @@ fn parse_stream(stream: &str, state: &mut RawParse) {
             }
         }
 
+        if let Some(id) = &symbol {
+            if record_type == "ATTR" {
+                if let (Some(parent), Some(text)) = (body["parentId"].as_str(), value_to_string(&body["value"])) {
+                    let pair = pin_attrs.entry((id.clone(),parent.to_owned())).or_default();
+                    match body["key"].as_str() {
+                        Some("Pin Number") => pair.0 = text,
+                        Some("Pin Name") => pair.1 = text,
+                        _ => {}
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(device_uuid) = &current_device {
             if record_type == "META" {
                 let meta = parse_device_meta(&body);
@@ -287,6 +304,11 @@ fn parse_stream(stream: &str, state: &mut RawParse) {
             _ => {}
         }
     }
+    for ((id,_),(number,name)) in pin_attrs {
+        if !number.is_empty() && !name.is_empty() && number != name {
+            state.symbols.entry(id).or_default().insert(number,name);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -351,10 +373,17 @@ fn parse_documents(streams: &[&str]) -> Result<JlcParsed, AppError> {
     parsed.board_model = crate::import::jlc_pcb::parse_jlc_board(streams);
     if let Some(board) = parsed.board_model.as_mut() {
         let attach = |b: &mut Value| {
+            let mut functions = HashMap::new();
             for c in b["components"].as_array_mut().into_iter().flatten() {
                 let Some(id) = c["device"].take().as_str().map(str::to_lowercase) else {continue};
                 let Some(device) = state.devices.get(&id) else {continue};
                 let attrs = &device.attributes;
+                if let Some(names) = attrs.get("Symbol")
+                    .and_then(|v| state.symbols.get(&v.split('|').next()?.to_lowercase())) {
+                    if let Some(reference) = c["designator"].as_str() {
+                        functions.insert(reference.to_owned(), names);
+                    }
+                }
                 if let Some(code) = attrs.get("Supplier Part") {
                     c["code"] = code.to_ascii_uppercase().into();
                     c["model_id"] = attrs.get("3D Model").and_then(|s|s.split('|').next()).unwrap_or("").into();
@@ -363,6 +392,12 @@ fn parse_documents(streams: &[&str]) -> Result<JlcParsed, AppError> {
                         if values.len()==9 { c["transform"] = serde_json::json!(values); }
                     }
                 }
+            }
+            let names: Vec<_> = b["pins"].as_array().into_iter().flatten().map(|pin| {
+                functions.get(pin[0].as_str()?)?.get(pin[1].as_str()?).map(|s|truncate_chars(s,80))
+            }).collect();
+            if names.iter().any(Option::is_some) {
+                b["pin_names"] = serde_json::json!(names);
             }
         };
         attach(board);

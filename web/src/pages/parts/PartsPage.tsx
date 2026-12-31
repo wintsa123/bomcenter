@@ -695,7 +695,7 @@ export default function PartsPage() {
             current={page}
             pageSize={pageSize}
             total={total}
-            showSizeChanger
+            showSizeChanger={{ getPopupContainer: () => document.body, placement: 'topRight', showSearch:false }}
             pageSizeOptions={PAGE_SIZES}
             showTotal={(count, range) => `共 ${formatCount(count)} 条 · 第 ${range[0]}-${range[1]} 条`}
             onChange={(nextPage, nextPageSize) => {
