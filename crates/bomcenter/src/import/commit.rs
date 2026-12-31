@@ -60,6 +60,7 @@ struct AttrDefRow {
 }
 
 struct RowAttr {
+    key: String,
     def: AttrDefRow,
     value_text: String,
     value_num: Option<f64>,
@@ -216,6 +217,7 @@ async fn prepare_attrs(
             .await?;
         let value_num = attr::compute_value_num(value_text, &def.data_type, &def.unit);
         out.push(RowAttr {
+            key: spec.key,
             def,
             value_text: value_text.to_string(),
             value_num,
@@ -283,6 +285,8 @@ async fn find_or_create_part(
         &row.supplier_part,
         category_id,
     );
+    let voltage = attrs.iter().find(|a| a.key == "voltage_rating").and_then(|a| a.value_num);
+    let dedupe_key = crate::repo::parts::rated_key(tx, dedupe_key, voltage, None).await?;
     let mut existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
         "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE dedupe_key = $1",
     )
@@ -292,7 +296,7 @@ async fn find_or_create_part(
     // 导入匹配：精确去重键未命中时，按立创料号 / MPN+封装 / 数值+封装+厂家 / 数值+封装
     // 回退匹配已有物料（优先已入库物料），避免同一颗料因品牌/分类/缺字段被重复创建。
     if existing.is_none() {
-        if let Some(matched_id) = find_fallback_match(&mut **tx, row).await? {
+        if let Some(matched_id) = find_fallback_match(&mut **tx, row, voltage).await? {
             existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
                 "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE id = $1",
             )
@@ -391,68 +395,40 @@ async fn find_or_create_part(
 async fn find_fallback_match(
     conn: &mut PgConnection,
     row: &PreviewRow,
+    voltage: Option<f64>,
 ) -> Result<Option<i64>, AppError> {
-    async fn first_id(
-        conn: &mut PgConnection,
-        sql: &str,
-        binds: &[&str],
-    ) -> Result<Option<i64>, AppError> {
-        let mut q = sqlx::query_scalar::<_, i64>(sql);
-        for b in binds {
-            q = q.bind(*b);
-        }
-        Ok(q.fetch_optional(&mut *conn).await?)
-    }
-    let supplier_part = row.supplier_part.trim();
-    if !supplier_part.is_empty() {
-        let found = first_id(
-            conn,
-            "SELECT id FROM parts WHERE supplier_part <> '' AND lower(trim(supplier_part)) = lower($1) ORDER BY in_library DESC, id ASC LIMIT 1",
-            &[supplier_part],
-        )
-        .await?;
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
+    let supplier = row.supplier_part.trim();
     let mpn = row.mpn.trim();
     let package = row.package.trim();
-    if !mpn.is_empty() && !package.is_empty() {
-        let found = first_id(
-            conn,
-            "SELECT id FROM parts WHERE lower(trim(mpn)) = lower($1) AND lower(trim(package)) = lower($2) ORDER BY in_library DESC, id ASC LIMIT 1",
-            &[mpn, package],
-        )
-        .await?;
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
     let value = row.value.trim();
-    if !value.is_empty() && !package.is_empty() && value != UNNAMED_PART_VALUE {
-        let manufacturer = row.manufacturer.trim();
-        if !manufacturer.is_empty() {
-            let found = first_id(
-                conn,
-                "SELECT id FROM parts WHERE lower(trim(value)) = lower($1) AND lower(trim(package)) = lower($2) AND lower(trim(manufacturer)) = lower($3) ORDER BY in_library DESC, id ASC LIMIT 1",
-                &[value, package, manufacturer],
-            )
-            .await?;
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        let found = first_id(
-            conn,
-            "SELECT id FROM parts WHERE lower(trim(value)) = lower($1) AND lower(trim(package)) = lower($2) AND in_library = 1 ORDER BY stock_qty DESC, id ASC LIMIT 1",
-            &[value, package],
+    let manufacturer = row.manufacturer.trim();
+    let value = if value == UNNAMED_PART_VALUE { "" } else { value };
+    let id = sqlx::query_scalar(
+        "WITH candidates AS (
+            SELECT p.id, p.in_library, p.stock_qty,
+                CASE
+                    WHEN $1 <> '' AND lower(trim(p.supplier_part)) = lower($1) THEN 1
+                    WHEN $2 <> '' AND lower(trim(p.mpn)) = lower($2) THEN 2
+                    WHEN $3 <> '' AND trim(p.value) = $3 AND $4 <> '' AND lower(trim(p.manufacturer)) = lower($4) THEN 3
+                    WHEN $3 <> '' AND trim(p.value) = $3 AND p.in_library = 1 THEN 4
+                END AS priority
+            FROM parts p LEFT JOIN rated_parts r ON r.id = p.id
+            WHERE r.volts IS NOT DISTINCT FROM $5::double precision
+              AND (($1 <> '' AND lower(trim(p.supplier_part)) = lower($1))
+                   OR ($6 <> '' AND lower(trim(p.package)) = lower($6)))
         )
-        .await?;
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
-    Ok(None)
+        SELECT id FROM candidates WHERE priority IS NOT NULL
+        ORDER BY priority, in_library DESC, stock_qty DESC, id LIMIT 1",
+    )
+    .bind(supplier)
+    .bind(mpn)
+    .bind(value)
+    .bind(manufacturer)
+    .bind(voltage)
+    .bind(package)
+    .fetch_optional(conn)
+    .await?;
+    Ok(id)
 }
 
 // ---------------------------------------------------------------------------

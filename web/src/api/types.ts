@@ -129,6 +129,7 @@ export interface PartSaveResponse {
 }
 
 export interface PartListResponse {
+  projects_by_part: Record<number, ProjectRef[]>;
   items: Part[];
   total: number;
   page: number;

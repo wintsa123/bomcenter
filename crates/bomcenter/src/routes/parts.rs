@@ -19,6 +19,7 @@ use axum::{Json, Router};
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/parts/remove", axum::routing::post(remove_from_library))
         .route("/parts", get(list_parts).post(create_part))
         .route(
             "/parts/{id}",
@@ -207,6 +208,14 @@ async fn update_part(
     let input = parse_json(payload)?;
     let resp = repo::parts::update_part(&state.db, id, &input).await?;
     Ok(Json(resp))
+}
+
+async fn remove_from_library(
+    State(state): State<AppState>,
+    payload: Result<Json<Vec<repo::stock::Removal>>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    repo::stock::remove_from_library(&state.db, parse_json(payload)?).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_part(

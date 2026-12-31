@@ -22,7 +22,7 @@ def migrate(path):
     print(r"\set ON_ERROR_STOP on")
     print("BEGIN; LOCK TABLE " + ", ".join(tables) + " IN ACCESS EXCLUSIVE MODE;")
     print("DO $$ BEGIN IF " + " OR ".join(f"EXISTS(SELECT FROM {t})" for t in tables[2:]) +
-          " OR EXISTS(SELECT FROM _sqlx_migrations WHERE version <> 1) THEN RAISE EXCEPTION '目标库非空或版本不匹配'; END IF; END $$;")
+          " OR EXISTS(SELECT FROM _sqlx_migrations WHERE version NOT IN (1, 2)) THEN RAISE EXCEPTION '目标库非空或版本不匹配'; END IF; END $$;")
     print("DELETE FROM attribute_defs; DELETE FROM categories;")
     for table in tables:
         rows = db.execute(f"SELECT * FROM {table}")

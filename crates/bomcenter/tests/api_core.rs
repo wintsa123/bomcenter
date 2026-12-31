@@ -296,7 +296,7 @@ async fn categories_crud() {
     let resistor_id = category_id(&app, "电阻").await;
     let _part = create_part(
         &app,
-        json!({"category_id": resistor_id, "value": "10kΩ", "package": "0603", "mpn": "RC0603"}),
+        json!({"stock_qty": 1, "category_id": resistor_id, "value": "10kΩ", "package": "0603", "mpn": "RC0603"}),
     )
     .await;
     let cats = app.get_json("/api/categories").await;
@@ -918,7 +918,15 @@ async fn parts_create_and_reuse() {
     assert_eq!(attrs[2]["data_type"], "text");
     assert_eq!(saved["part"]["category_name"], "电阻");
 
-    // 复用带属性：已有属性不覆盖，缺失属性补上；未知 key → 400
+    // 型号相同但耐压不同时独立登记，避免给低耐压物料贴上高耐压工程标签。
+    let other = app.post("/api/parts", json!({
+        "value": "10kΩ", "package": "0603", "mpn": "RC0603",
+        "attributes": {"voltage_rating": "100V"}
+    })).await.json();
+    assert_eq!(other["reused"], false);
+    assert_ne!(other["part"]["id"], r_id);
+
+    // 等效耐压复用已有记录，缺失属性补上；未知 key → 400
     let r = app
         .post(
             "/api/parts",
@@ -926,7 +934,7 @@ async fn parts_create_and_reuse() {
                 "value": "10kΩ",
                 "package": "0603",
                 "mpn": "RC0603",
-                "attributes": {"voltage_rating": "100V", "power": "0.1W"}
+                "attributes": {"voltage_rating": "0.05kV", "power": "0.1W"}
             }),
         )
         .await;
@@ -2225,7 +2233,7 @@ async fn facets_endpoint() {
     let a = create_part(
         &app,
         json!({
-            "category_id": cap, "value": "10uF", "package": "0805", "mpn": "CL21",
+            "stock_qty": 1, "category_id": cap, "value": "10uF", "package": "0805", "mpn": "CL21",
             "manufacturer": "三星", "supplier_part": "C100",
             "attributes": {"voltage_rating": "50V", "tempco": "X7R", "tolerance": "±10%", "internal_note": "hello"}
         }),
@@ -2234,7 +2242,7 @@ async fn facets_endpoint() {
     let b = create_part(
         &app,
         json!({
-            "category_id": cap, "value": "22uF", "package": "0805", "mpn": "CL32",
+            "stock_qty": 1, "category_id": cap, "value": "22uF", "package": "0805", "mpn": "CL32",
             "manufacturer": "三星", "supplier_part": "C200",
             "attributes": {"voltage_rating": "16V", "tempco": "X5R", "tolerance": "±10%"}
         }),
@@ -2243,7 +2251,7 @@ async fn facets_endpoint() {
     let c = create_part(
         &app,
         json!({
-            "category_id": resistor, "value": "10kΩ", "package": "0603", "mpn": "RC0603",
+            "stock_qty": 1, "category_id": resistor, "value": "10kΩ", "package": "0603", "mpn": "RC0603",
             "manufacturer": "国巨",
             "attributes": {"voltage_rating": "50V", "tolerance": "±1%"}
         }),
@@ -2251,12 +2259,12 @@ async fn facets_endpoint() {
     .await;
     let _d = create_part(
         &app,
-        json!({"category_id": resistor, "value": "1kΩ", "package": "0603", "mpn": "RC1", "manufacturer": "国巨"}),
+        json!({"stock_qty": 1, "category_id": resistor, "value": "1kΩ", "package": "0603", "mpn": "RC1", "manufacturer": "国巨"}),
     )
     .await;
     let _e = create_part(
         &app,
-        json!({"category_id": inductor, "value": "10uH", "package": "0805", "mpn": "L0805", "manufacturer": "TDK", "supplier_part": "C500"}),
+        json!({"stock_qty": 1, "category_id": inductor, "value": "10uH", "package": "0805", "mpn": "L0805", "manufacturer": "TDK", "supplier_part": "C500"}),
     )
     .await;
 

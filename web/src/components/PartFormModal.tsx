@@ -50,7 +50,7 @@ function emptyFormValues(): PartFormValues {
     supplier_part: '',
     description: '',
     datasheet_url: '',
-    stock_qty: 0,
+    stock_qty: 1,
   };
 }
 
@@ -338,11 +338,11 @@ export default function PartFormModal({
             <Form.Item
               label="现有库存"
               name="stock_qty"
-              rules={[{ type: 'number', min: 0, message: '现有库存不能小于 0' }]}
-              extra="现有库存（手头实物数量）"
+              rules={[{ type: 'number', required: true, min: isEdit ? 0 : 1, message: isEdit ? '库存不能小于 0' : '请填写正整数库存' }]}
+              extra={isEdit ? "设为 0 将自动移出物料库" : "手头实物数量"}
             >
               <InputNumber
-                min={0}
+                min={isEdit ? 0 : 1}
                 max={1_000_000_000}
                 precision={0}
                 style={{ width: '100%' }}

@@ -548,11 +548,11 @@ async fn library_hides_zero_availability_by_default() {
     assert!(!ids.contains(&c_id), "可用 0 的物料默认隐藏");
     assert_eq!(num(&list["total"]), 1);
 
-    // include_unavailable=true / stock=all 放开
-    assert_eq!(num(&t.get_json("/api/parts?include_unavailable=true").await["total"]), 3);
-    assert_eq!(num(&t.get_json("/api/parts?stock=all").await["total"]), 3);
+    // 仍显示已占满的实物，但隐藏零库存
+    assert_eq!(num(&t.get_json("/api/parts?include_unavailable=true").await["total"]), 2);
+    assert_eq!(num(&t.get_json("/api/parts?stock=all").await["total"]), 2);
     // 显式 stock 筛选仍能查到
-    assert_eq!(num(&t.get_json("/api/parts?stock=out").await["total"]), 1);
+    assert_eq!(num(&t.get_json("/api/parts?stock=out").await["total"]), 0);
     assert_eq!(num(&t.get_json("/api/parts?stock=low").await["total"]), 1);
     assert_eq!(num(&t.get_json("/api/parts?stock=in").await["total"]), 1);
 }
@@ -797,4 +797,31 @@ async fn library_quantities_restock_and_zero_preserve_project() {
     let result = t.post("/api/import/library",json!({"token":token,"quantities":[2,0]})).await.json();
     assert_eq!(result["total_qty"],2);
     assert_eq!(t.get_json("/api/projects").await.as_array().unwrap().len(),1);
+}
+
+#[tokio::test]
+async fn project_tags_require_matching_voltage_and_batch_removal_is_atomic() {
+    let t = setup().await;
+    let mut ids = vec![];
+    for (mpn, voltage) in [("A","16V"),("B","50V"),("C","0.05kV")] {
+        let r = t.post("/api/parts", json!({"value":"10uF","package":"0603","mpn":mpn,
+            "stock_qty":5,"attributes":{"voltage_rating":voltage}})).await;
+        ids.push(num(&r.json()["part"]["id"]));
+    }
+    let csv = "位号,数值或型号,封装,数量,耐压\nC1,10uF,0603,1,50V\n";
+    let (_, project) = t.import_new_project("p.csv","text/csv",csv.as_bytes(),"电源板").await;
+    let pid = num(&project["project_id"]);
+    let list = t.get_json(&format!("/api/parts?project_id={pid}&stock=all")).await;
+    assert_eq!(list["total"],2, "{list}");
+    let tags = &list["projects_by_part"];
+    assert!(tags[ids[0].to_string()].is_null());
+    for id in &ids[1..] {assert_eq!(tags[id.to_string()][0]["name"],"电源板");}
+    let url = "/api/parts/remove";
+    let r = t.post(url,json!([{"id":ids[0],"stock_qty":5},{"id":ids[1],"stock_qty":6}])).await;
+    assert_status(&r,StatusCode::CONFLICT,"库存已变更");
+    assert_eq!(t.get_json("/api/parts?stock=all").await["total"],3);
+    let r = t.post(url,json!([{"id":ids[0],"stock_qty":5},{"id":ids[1],"stock_qty":5}])).await;
+    assert_status(&r,StatusCode::NO_CONTENT,"批量删除");
+    assert_eq!(t.get_json("/api/parts?stock=all").await["total"],1);
+    assert_eq!(t.get_json(&format!("/api/projects/{pid}")).await["items"].as_array().unwrap().len(),1);
 }

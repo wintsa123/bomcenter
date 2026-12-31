@@ -512,7 +512,7 @@ async fn stock_filters_and_sorting() {
     expect.sort_unstable();
     assert_eq!(ids, expect);
 
-    // stock=out：现有库存 = 0 → C
+    // 零库存 C 已移出物料库
     let list = t.get_json("/api/parts?stock=out&page_size=100").await;
     let ids: Vec<i64> = list["items"]
         .as_array()
@@ -520,7 +520,8 @@ async fn stock_filters_and_sorting() {
         .iter()
         .map(|p| num(&p["id"]))
         .collect();
-    assert_eq!(ids, vec![num(&c["id"])]);
+    assert!(ids.is_empty());
+    assert_eq!(c["in_library"], false);
 
     // stock=over：可用量 < 0 → B
     let list = t.get_json("/api/parts?stock=over&page_size=100").await;
@@ -534,7 +535,7 @@ async fn stock_filters_and_sorting() {
 
     // stock=all 表示所有库存状态（含可用量 <= 0 的物料）；不传 stock 时默认隐藏可用量 <= 0 的。
     let list = t.get_json("/api/parts?stock=all&page_size=100").await;
-    assert_eq!(list["items"].as_array().unwrap().len(), 4);
+    assert_eq!(list["items"].as_array().unwrap().len(), 3);
 
     // 非法 stock 值 → 400。
     let r = t.get("/api/parts?stock=weird").await;
@@ -555,11 +556,11 @@ async fn stock_filters_and_sorting() {
         .get_json("/api/parts?stock=all&sort=stock&order=desc&page_size=100")
         .await;
     assert_eq!(num(&list["items"][0]["id"]), num(&a["id"]));
-    // 排序：stock 升序 → C(0) 最前。
+    // 排序：stock 升序 → B(10) 最前。
     let list = t
         .get_json("/api/parts?stock=all&sort=stock&order=asc&page_size=100")
         .await;
-    assert_eq!(num(&list["items"][0]["id"]), num(&c["id"]));
+    assert_eq!(num(&list["items"][0]["id"]), num(&b["id"]));
     // 排序：reserved 降序 → D(20) 最前。
     let list = t
         .get_json("/api/parts?stock=all&sort=reserved&order=desc&page_size=100")

@@ -3,6 +3,7 @@ import {
   Alert,
   App,
   Button,
+  Checkbox,
   Dropdown,
   Empty,
   Input,
@@ -29,8 +30,8 @@ import {
   SwapOutlined,
 } from '@ant-design/icons';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiRequestError, apiDelete, apiGet, errorMessage } from '../../api/client';
-import type { FacetsResponse, Part, PartListResponse } from '../../api/types';
+import { ApiRequestError, apiDelete, apiGet, apiPost, errorMessage } from '../../api/client';
+import type { FacetsResponse, Part, PartListResponse, ProjectRef } from '../../api/types';
 import AttributeFilter, { type AttrCondition } from '../../components/AttributeFilter';
 import { serializeAttrConditions } from '../../components/attrFilter';
 import PartDrawer from '../../components/PartDrawer';
@@ -47,7 +48,6 @@ import {
   projectNamesFromDetails,
   stockStatus,
   stockStatusLabel,
-  type StockStatus,
 } from '../../components/partUtils';
 import './parts.css';
 
@@ -73,25 +73,10 @@ function isPartSort(value: string): value is PartSort {
 // 卡片内的子组件
 // ---------------------------------------------------------------------------
 
-/** 库存状态徽章的短标签（完整说明放在 Tooltip 中）。 */
-const STOCK_BADGE_LABELS: Record<StockStatus, string> = {
-  ok: '有库存',
-  low: '有库存',
-  over: '有库存',
-  out: '缺货',
-};
-
-/** 库存状态徽章：颜色按状态，悬停显示完整说明。 */
-function StockBadge({ part }: { part: Part }) {
-  const status = stockStatus(part);
-  return (
-    <Tooltip title={stockStatusLabel(status)}>
-      <span className={`stock-badge stock-badge-${status}`}>{STOCK_BADGE_LABELS[status]}</span>
-    </Tooltip>
-  );
-}
-
 interface PartCardProps {
+  selected: boolean;
+  projects: ProjectRef[];
+  onSelect: (selected: boolean) => void;
   part: Part;
   onOpen: (part: Part) => void;
   onEdit: (part: Part) => void;
@@ -100,12 +85,11 @@ interface PartCardProps {
 }
 
 /** 物料卡片（紧凑版，参考立创商城）：图片 + 型号 + 厂家·封装 + 料号 + 库存 + 图标操作。 */
-function PartCard({ part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
+function PartCard({ selected, projects, onSelect, part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
   const status = stockStatus(part);
-  // 缺货灰条：现有库存 <= 0
-  const flagClass = part.stock_qty <= 0 ? 'is-flag-out' : '';
+  const voltage = part.attributes.find(a => a.key === 'voltage_rating')?.value_text;
   const title = part.value || part.mpn || part.supplier_part || '（无型号）';
-  const metaLine = [part.manufacturer, part.package]
+  const metaLine = [part.package, voltage, part.manufacturer]
     .map((item) => (item ?? '').trim())
     .filter((item) => item !== '')
     .join(' · ');
@@ -116,9 +100,11 @@ function PartCard({ part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
     .filter((item) => item !== '')
     .join(' · ');
   return (
-    <article className={`part-card${flagClass ? ` ${flagClass}` : ''}`} onClick={() => onOpen(part)}>
+    <article className={`part-card${selected ? ' is-selected' : ''}`} onClick={() => onOpen(part)}>
+      <Checkbox className="part-select" checked={selected} aria-label={`选择 ${title}`}
+        onClick={event => event.stopPropagation()} onChange={e => onSelect(e.target.checked)} />
       <div className="part-card-thumb-wrap">
-        <PartThumb partId={part.id} alt={title} className="part-card-thumb" />
+        <PartThumb partId={part.id} alt={part.mpn || title} className="part-card-thumb" />
         <Tag
           color={categoryTagColor(part.category_name)}
           className="part-card-cat"
@@ -142,13 +128,23 @@ function PartCard({ part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
         ) : null}
 
         <div className="part-card-stockline">
-          <StockBadge part={part} />
+          {projects.length > 0 && (
+            <Tooltip title={projects.map(p => (
+              <div key={p.id}>{p.name} · {part.usage.some(u => u.project_id === p.id) ? '工程引用' : '数值、耐压匹配'}</div>
+            ))}>
+              <span className="part-projects">
+                <span>{projects[0].name}</span>
+                {projects.length > 1 && <b>+{projects.length - 1}</b>}
+              </span>
+            </Tooltip>
+          )}
           <span className={`part-card-available is-${status}`} title={stockStatusLabel(status)}>
             库存 {formatCount(part.stock_qty)}
           </span>
         </div>
 
-        <footer className="part-card-actions" onClick={(event) => event.stopPropagation()}>
+      </div>
+      <footer className="part-card-actions" onClick={(event) => event.stopPropagation()}>
           <Tooltip title="查看详情">
             <Button
               type="text"
@@ -194,8 +190,7 @@ function PartCard({ part, onOpen, onEdit, onAdjust, onDelete }: PartCardProps) {
               />
             </Popconfirm>
           </Tooltip>
-        </footer>
-      </div>
+      </footer>
     </article>
   );
 }
@@ -329,6 +324,23 @@ export default function PartsPage() {
     queryClient.invalidateQueries({ queryKey: ['attributes'] });
   };
 
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  useEffect(() => { setSelectedIds([]); }, [params]);
+
+  const batchRemoval = useMutation({
+    mutationFn: (selected: Part[]) => apiPost<void>('parts/remove',
+      selected.map(({ id, stock_qty }) => ({ id, stock_qty }))),
+    onSuccess: (_, selected) => {
+      message.success(`已从物料库删除 ${selected.length} 种物料`);
+      selected.forEach(({ id }) => {
+        queryClient.removeQueries({ queryKey: ['part', id] });
+        queryClient.removeQueries({ queryKey: ['stock-movements', id] });
+      });
+    },
+    onError: error => message.error(errorMessage(error)),
+    onSettled: () => { setSelectedIds([]); invalidateData(); },
+  });
+
   // ---- 删除物料（409 PART_IN_USE → 二次确认后强制删除）----
   const deleteMutation = useMutation<void, unknown, { part: Part; force: boolean }>({
     mutationFn: ({ part, force }) =>
@@ -447,6 +459,7 @@ export default function PartsPage() {
 
   const attrCount = attrConds.length;
   const rows = partsQuery.data?.items ?? [];
+  const selected = rows.filter(part => selectedIds.includes(part.id));
   const total = partsQuery.data?.total ?? 0;
   const statValue = (value: number | undefined) => (value == null ? '–' : formatCount(value));
   const hasActiveFilters =
@@ -655,7 +668,23 @@ export default function PartsPage() {
       </div>
 
       <div className="parts-result-bar">
-        <span className="parts-result-title">物料卡片</span>
+        {rows.length > 0 && (
+          <Checkbox checked={selected.length === rows.length}
+            indeterminate={selected.length > 0 && selected.length < rows.length}
+            disabled={partsQuery.isPlaceholderData || batchRemoval.isPending}
+            onChange={e => setSelectedIds(e.target.checked ? rows.map(p => p.id) : [])}>
+            全选本页
+          </Checkbox>
+        )}
+        {selected.length > 0 && (
+          <Popconfirm title={`从物料库删除 ${selected.length} 种物料？`}
+            description={`将清零共 ${formatCount(selected.reduce((n,p) => n+p.stock_qty,0))} 件库存，保留工程 BOM、图片和流水。`}
+            okText="确认删除" cancelText="取消" okButtonProps={{ danger: true }}
+            onConfirm={() => batchRemoval.mutate(selected)}>
+            <Button danger size="small" disabled={partsQuery.isPlaceholderData}
+              loading={batchRemoval.isPending} icon={<DeleteOutlined />}>批量删除（{selected.length}）</Button>
+          </Popconfirm>
+        )}
         <span className="muted">
           共 {formatCount(total)} 条
           {activeCategoryName ? ` · 分类：${activeCategoryName}` : ''}
@@ -698,6 +727,9 @@ export default function PartsPage() {
             <PartCard
               key={part.id}
               part={part}
+              selected={selectedIds.includes(part.id)}
+              projects={partsQuery.data?.projects_by_part?.[part.id] ?? []}
+              onSelect={checked => setSelectedIds(ids => checked ? [...ids, part.id] : ids.filter(id => id !== part.id))}
               onOpen={openDrawer}
               onEdit={openEditForm}
               onAdjust={openAdjust}

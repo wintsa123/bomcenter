@@ -144,12 +144,12 @@
 - `project_status` 固定为 `active`，按 `consumed` 判断是否已扣减。
 - `stock_qty`：现有库存（手头实物数量，≥ 0）；`reserved_qty`：已占用 = 所有 `status='active'` 且未扣减工程的 BOM 用量合计；`available_qty` = `stock_qty - reserved_qty`（可为负）。口径详见 [DATA_MODEL.md](DATA_MODEL.md) 与 [MCP.md](MCP.md)。
 - `supplier_part` 存储时去空白并转大写。
-- `in_library`（0.3.0）：是否已加入物料库。由「导入工程」或工程 BOM 里 `new_part` 新建的物料初始为 `false`（仅存在于工程 BOM，不计入物料库列表与统计）；通过「BOM 导入物料库」`POST /api/projects/{id}/parts/add-to-library` 入库后变为 `true` 并写入现有库存；手动新建 `POST /api/parts` 的物料直接为 `true`。
+- `in_library`（0.3.0）：是否已加入物料库。由「导入工程」或工程 BOM 里 `new_part` 新建的物料初始为 `false`（仅存在于工程 BOM，不计入物料库列表与统计）；通过「BOM 导入物料库」`POST /api/projects/{id}/parts/add-to-library` 入库后变为 `true` 并写入现有库存；手动新建物料需有正库存才能显示。现有库存降至 0 或以下自动移出物料库，保留流水和工程引用。
 
 ### `GET /api/parts` → `PartListResponse`
 
 ```json
-{ "items": [ /* Part */ ], "total": 27, "page": 1, "page_size": 50 }
+{ "items": [ /* Part */ ], "projects_by_part": { "12": [{ "id": 3, "name": "电源板" }] }, "total": 27, "page": 1, "page_size": 50 }
 ```
 
 查询参数（可任意组合）：
@@ -160,10 +160,10 @@
 | `category_id` | 一个或多个分类 id，重复参数或逗号分隔；同键多值 OR |
 | `manufacturer` | 品牌/厂家，重复参数或逗号分隔；同键多值 OR |
 | `package` | 封装，重复参数或逗号分隔；同键多值 OR |
-| `project_id` | 只返回被该工程 BOM 使用的物料 |
+| `project_id` | 按工程标签筛选，包含直接引用以及数值和耐压均一致的物料 |
 | `unused=true` | 只返回未被任何工程使用的物料 |
 | `used=true` | 只返回被至少一个工程使用的物料（`unused` 优先） |
-| `stock` | 库存状态：`in`（可用量 > 0）\| `low`（可用量 ≤ 0 且现有库存 > 0）\| `out`（现有库存 = 0）\| `over`（可用量 < 0）\| `all`（不按库存筛选，且包含可用量 ≤ 0 的物料） |
+| `stock` | 库存状态：`in`（可用量 > 0）\| `low`（可用量 ≤ 0 且现有库存 > 0）\| `out`（兼容旧参数，零库存已移出库，返回空列表）\| `over`（可用量 < 0）\| `all`（不按库存筛选，且包含可用量 ≤ 0 的物料） |
 | `include_unavailable=true` | 0.3.0：不隐藏可用量 ≤ 0 的物料（默认列表隐藏可用量 ≤ 0 的物料；`stock=low/out/over` 或 `stock=all` 时自动放开） |
 | `in_stock=true` | 等价于 `stock=in`（可用量 > 0） |
 | `attr` | 属性筛选，可重复，格式 `key:op:value`；条件之间为 AND |
@@ -252,6 +252,10 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 `attributes` 语义：出现的 key 更新，值为 `null`/`""` 删除，未出现的 key 保持不变。
 `stock_qty` 出现时直接设为该值（0..=1000000000），差值为 0 不写流水，否则写一条 `set` 流水；更推荐用 `PUT /api/parts/{id}/stock` 并带备注。
 更新后重新计算去重键；与其它物料冲突 → `409 PART_DUPLICATE`，`details.existing_id` 为冲突物料 id。
+
+### `POST /api/parts/remove` → `204`
+
+提交本页选中的 1 至 200 项，例如 `[{"id":12,"stock_qty":5},{"id":15,"stock_qty":10}]`。服务端核对原库存，在同一事务中将库存清零并写入流水，保留工程、图片和物料信息。若库存变化则返回 `409 STOCK_CHANGED`，整批取消。
 
 ### `DELETE /api/parts/{id}?force=true` → `204`
 

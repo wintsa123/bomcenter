@@ -442,3 +442,36 @@ pub async fn unconsume_project(
         restored_qty,
     })
 }
+
+#[derive(serde::Deserialize)]
+pub struct Removal {
+    id: i64,
+    stock_qty: i64,
+}
+
+/// 乐观校验用户看到的实物数。任一行已变更时整批回滚，避免抹掉并发补货。
+pub async fn remove_from_library(pool: &PgPool, mut rows: Vec<Removal>) -> Result<(), AppError> {
+    if rows.is_empty() || rows.len() > 200 || rows.iter().any(|r| r.stock_qty <= 0) {
+        return Err(AppError::bad_request("INVALID_SELECTION", "请选择 1 至 200 种有库存的物料"));
+    }
+    rows.sort_by_key(|r| r.id);
+    let batch = uuid::Uuid::new_v4().to_string();
+    let mut tx = pool.begin().await?;
+    for row in rows {
+        let changed = sqlx::query(
+            "UPDATE parts SET stock_qty = 0, updated_at = $1
+             WHERE id = $2 AND stock_qty = $3 AND in_library = 1",
+        )
+        .bind(now_iso())
+        .bind(row.id)
+        .bind(row.stock_qty)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() != 1 {
+            return Err(AppError::conflict("STOCK_CHANGED", "库存已变化，未删除任何物料，请刷新后重新选择"));
+        }
+        write_movement(&mut tx, &batch, row.id, None, -row.stock_qty, "set", "物料库批量删除").await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}

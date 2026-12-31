@@ -695,7 +695,7 @@ fn push_part_filters(
 
     if let Some(project_id) = q.project_id {
         next_cond!();
-        qb.push("EXISTS (SELECT 1 FROM bom_items bi WHERE bi.part_id = p.id AND bi.project_id = ")
+        qb.push("EXISTS (SELECT 1 FROM library_projects bi WHERE bi.part_id = p.id AND bi.project_id = ")
             .push_bind(project_id)
             .push(")");
     }
@@ -824,7 +824,16 @@ pub async fn list_parts(
     let ids: Vec<i64> = qb.build_query_scalar().fetch_all(&mut *conn).await?;
 
     let items = load_parts(&mut conn, &ids).await?;
+    let tags: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT m.part_id, p.id, p.name FROM library_projects m JOIN projects p ON p.id = m.project_id
+         WHERE m.part_id = ANY($1) ORDER BY p.name, p.id"
+    ).bind(&ids).fetch_all(&mut *conn).await?;
+    let mut projects_by_part = BTreeMap::<_, Vec<_>>::new();
+    for (part, id, name) in tags {
+        projects_by_part.entry(part).or_default().push(crate::api_types::ProjectRef { id, name });
+    }
     Ok(PartListResponse {
+        projects_by_part,
         items,
         total,
         page,
@@ -835,6 +844,25 @@ pub async fn list_parts(
 // ---------------------------------------------------------------------------
 // 创建 / 复用
 // ---------------------------------------------------------------------------
+
+/// 已有去重键的耐压与输入冲突时，为不同规格使用独立键，保留旧库键及引用。
+pub(crate) async fn rated_key(
+    conn: &mut PgConnection,
+    key: String,
+    voltage: Option<f64>,
+    editing: Option<i64>,
+) -> Result<String, AppError> {
+    if voltage.is_none() && !key.starts_with("val:") {
+        return Ok(key);
+    }
+    let suffix = voltage.map(|v| v.to_string()).unwrap_or_else(|| "unknown".into());
+    let variant = format!("{key}|volts:{suffix}");
+    let separate: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM parts p LEFT JOIN rated_parts r ON r.id = p.id
+         WHERE p.dedupe_key = $1 OR (p.dedupe_key = $2 AND p.id IS DISTINCT FROM $4 AND r.volts IS DISTINCT FROM $3))"
+    ).bind(&variant).bind(&key).bind(voltage).bind(editing).fetch_one(conn).await?;
+    Ok(if separate { variant } else { key })
+}
 
 /// 分类推断：显式分类必须存在；缺省时按 `value + description` 推断分类名并在库中查 id。
 async fn resolve_category_id(
@@ -1003,6 +1031,9 @@ pub async fn find_or_create_part_with_library(
         category_id,
     );
 
+    let voltage = resolved_attrs.iter().find(|a| a.def.key == "voltage_rating")
+        .and_then(|a| a.value.as_deref()).and_then(|v| parse_for_unit(v, "V"));
+    let key = rated_key(conn, key, voltage, None).await?;
     let incoming = PartCore {
         id: 0,
         dedupe_key: key.clone(),
@@ -1032,11 +1063,6 @@ pub async fn find_or_create_part_with_library(
             reuse_part(conn, existing_id, &incoming, &resolved_attrs).await?;
             if in_library && stock_qty > 0 {
                 super::projects::stock_library_part(conn,&uuid::Uuid::new_v4().to_string(),None,existing_id,stock_qty,false).await?;
-            } else if in_library {
-                sqlx::query("UPDATE parts SET in_library = 1 WHERE id = $1 AND in_library = 0")
-                    .bind(existing_id)
-                    .execute(&mut *conn)
-                    .await?;
             }
             return Ok((existing_id, true));
         }
@@ -1179,6 +1205,12 @@ pub async fn update_part(
         &core.supplier_part,
         core.category_id,
     );
+    let new_key = if let Some(raw) = input.attributes.as_ref().and_then(|a| a.get("voltage_rating")) {
+        let voltage = raw.as_deref().and_then(|v| parse_for_unit(v,"V"));
+        rated_key(&mut tx, new_key, voltage, Some(id)).await?
+    } else if core.dedupe_key.starts_with(&format!("{new_key}|volts:")) {
+        core.dedupe_key.clone()
+    } else {new_key};
     let conflict: Option<i64> =
         sqlx::query_scalar("SELECT id FROM parts WHERE dedupe_key = $1 AND id <> $2")
             .bind(&new_key)

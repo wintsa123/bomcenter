@@ -60,7 +60,6 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
   const partId = part?.id;
   const viewportWidth = useViewportWidth();
   const [adjustOpen, setAdjustOpen] = useState(false);
-  const [imageVersion, setImageVersion] = useState(0);
   const [imageUploading, setImageUploading] = useState(false);
   const queryClient = useQueryClient();
   const lastPartIdRef = useRef<number | undefined>(undefined);
@@ -90,7 +89,7 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
   }, [partId]);
 
   const refreshImage = () => {
-    setImageVersion((v) => v + 1);
+    void queryClient.invalidateQueries({ queryKey: ['part-image', partId] });
   };
 
   const handleUploadImage = async (file: File) => {
@@ -223,9 +222,8 @@ export default function PartDrawer({ open, part, attributeDefs, onClose, onEdit 
               <div className="part-drawer-image">
                 <PartThumb
                   partId={current.id}
-                  alt={current.value || '物料图片'}
+                  alt={current.mpn || current.value || current.supplier_part || '未命名'}
                   className="part-drawer-thumb"
-                  version={imageVersion}
                 />
                 <div className="part-drawer-image-actions">
                   <Upload

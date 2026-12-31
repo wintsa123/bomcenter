@@ -169,6 +169,8 @@ pub struct PartSaveResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartListResponse {
+    #[serde(default)]
+    pub projects_by_part: std::collections::BTreeMap<i64, Vec<ProjectRef>>,
     pub items: Vec<Part>,
     pub total: i64,
     pub page: i64,

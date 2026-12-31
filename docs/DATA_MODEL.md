@@ -9,7 +9,7 @@
 | 数据目录 | `BOM_DATA_DIR`（本地默认 `data`，Docker 为 `/data`） |
 | 主数据库 | PostgreSQL 16，连接地址由 `DATABASE_URL` 指定 |
 | 导入暂存 | `<BOM_DATA_DIR>/staging/` |
-| 初始结构 | `0001_postgres.sql`，由 SQLx 在启动时应用 |
+| 结构迁移 | SQLx 启动时执行 `0001_postgres.sql` 和 [0002_library.sql](../crates/bomcenter/migrations/0002_library.sql) |
 
 连接池最多 12 个连接，超时 15 秒。时间戳使用 UTC RFC 3339 毫秒文本。库存更新为零自动清除入库标记，后续补货恢复。
 
@@ -53,7 +53,7 @@ projects 1 ──── N bom_items N ──── 1 parts（同一物料可在�
 | `description` | TEXT | NOT NULL DEFAULT '' | 描述 |
 | `datasheet_url` | TEXT | NOT NULL DEFAULT '' | 数据手册链接 |
 | `stock_qty` | INTEGER | NOT NULL DEFAULT 0 CHECK (`stock_qty >= 0`) | **现有库存**（手头实物数量，0 ~ 1 000 000 000）。只能通过库存调整（`PUT /api/parts/{id}/stock`、`PATCH /api/parts/{id}` 的 `stock_qty`）、「BOM 导入物料库」或装配扣减/撤销改变；应用层拒绝设为负数（`400 INVALID_STOCK`）。0.2.0 新增 |
-| `in_library` | INTEGER | NOT NULL DEFAULT 1 CHECK 由应用层维护 | 0.3.0 新增。是否在物料库中显示：1 = 已入库（默认，连同 0.2.x 之前的所有旧数据）；0 = 由工程导入 / 工程 BOM 的 `new_part` 新建、尚未通过「BOM 导入物料库」入库。物料库列表与统计/分面只统计 `in_library=1` 的物料；`add_parts_to_library` 将其置 1 并写入现有库存 |
+| `in_library` | BIGINT | NOT NULL | 1 表示已入库。触发器清除现有库存 ≤ 0 的标记，补货至正数时恢复。物料库统计仅包含已入库物料。 |
 | `created_at` / `updated_at` | TEXT | NOT NULL DEFAULT now | 应用层在每次修改时刷新 `updated_at` |
 
 索引：`ix_parts_category(category_id)`、`ix_parts_manufacturer(manufacturer)`、`ix_parts_mpn(mpn)`、`ix_parts_in_library(in_library)`；另有 `dedupe_key` 唯一约束自带的索引。
@@ -378,7 +378,9 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 | 3 | `value` 非空 | `val:<value>\|<封装>\|<厂商>\|<分类 id>` | 同上规范化；分类 id 参与键 |
 | 4 | 都为空 | `tmp:<uuid v4>` | 每次生成都不同，不参与重复合并 |
 
-“空白折叠” = trim 后把连续空白折叠为一个空格再转小写。去重键在数据库上是 UNIQUE 约束。
+“空白折叠” = trim 后把连续空白折叠为一个空格再转小写。去重键在数据库上是 UNIQUE 约束。已有物料的耐压与输入冲突时，使用带 `|volts:<伏特数>` 后缀的独立键。仅按数值、封装等弱信息匹配时，缺失耐压与已知耐压分开处理。
+
+物料库通过 `library_projects` 视图查询直接引用及数值、耐压相同的工程。规格匹配忽略数值中的空白，统一微单位符号，耐压换算到伏特后比较。无有效耐压时仅显示直接引用。标签不改变 BOM 引用、库存占用或装配扣减。
 
 **查找或创建（`POST /api/parts`、BOM 行 `new_part`、导入提交共用 `find_or_create_part`）：**
 
