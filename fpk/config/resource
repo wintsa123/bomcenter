@@ -1,5 +1,5 @@
 {
   "docker-project": {
-    "projects": [{"name": "bomcenter-stack", "path": "docker"}]
+    "projects": [{"name": "bomcenter", "path": "docker"}]
   }
 }

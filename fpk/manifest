@@ -1,4 +1,4 @@
-appname=com.wintsa.bomcenter
+appname=bomcenter
 version=0.5.0
 display_name=BOM 配件库
 desc=飞牛 NAS 版电子物料库存和工程 BOM 管理，自动安装并运行 Docker 服务。
@@ -9,7 +9,7 @@ maintainer_url=
 distributor=
 distributor_url=
 desktop_uidir=ui
-desktop_applaunchname=com.wintsa.bomcenter.main
+desktop_applaunchname=bomcenter.main
 service_port=18086
 checkport=true
 ctl_stop=true

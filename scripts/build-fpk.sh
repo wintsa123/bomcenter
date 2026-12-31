@@ -16,7 +16,7 @@ mkdir -p "$ROOT/dist"
 import io
 import tarfile
 from pathlib import Path
-package = Path('com.wintsa.bomcenter.fpk')
+package = Path('bomcenter.fpk')
 with tarfile.open(package, 'r:gz') as archive:
     files = [(member, archive.extractfile(member).read() if member.isfile() else None) for member in archive]
 with tarfile.open(package, 'w:gz') as archive:
@@ -31,8 +31,8 @@ with tarfile.open(package, 'r:gz') as archive:
     assert 'ui/config' in compose.getnames()
 print('FPK 结构和 Docker 项目检查通过。')
 PY
-  sha256sum com.wintsa.bomcenter.fpk > com.wintsa.bomcenter.fpk.sha256
+  sha256sum bomcenter.fpk > bomcenter.fpk.sha256
 )
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-cp "$ROOT/dist/com.wintsa.bomcenter.fpk" "$ROOT/../com.wintsa.bomcenter-$VERSION.fpk"
-(cd "$ROOT/.." && sha256sum "com.wintsa.bomcenter-$VERSION.fpk" > "com.wintsa.bomcenter-$VERSION.fpk.sha256")
+cp "$ROOT/dist/bomcenter.fpk" "$ROOT/../bomcenter-$VERSION.fpk"
+(cd "$ROOT/.." && sha256sum "bomcenter-$VERSION.fpk" > "bomcenter-$VERSION.fpk.sha256")
