@@ -446,5 +446,5 @@ curl -sS -X POST "$BASE/mcp" -H "Authorization: Bearer $TOKEN" -H 'Content-Type:
 ## 9. 安全与边界
 
 - MCP 只有只读查询 + 保存工程；**不能**改库存、扣库存、改已有工程、删数据、创建物料。
-- 令牌保存在 `settings` 表（明文，SQLite 内）；`GET /api/settings` 会返回明文供设置页展示，请保护好 `/api/*` 的访问（建议只在内网使用或前置认证代理）。
+- 令牌保存在 `settings` 表（明文，PostgreSQL 内）；`GET /api/settings` 会返回明文供设置页展示，请保护好 `/api/*` 的访问（建议只在内网使用或前置认证代理）。
 - 工具调用日志不落库；排查问题可看容器日志（`docker compose logs -f bomcenter`）。

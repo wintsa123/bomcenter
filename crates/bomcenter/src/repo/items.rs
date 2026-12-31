@@ -7,7 +7,7 @@ use crate::domain::designator::{
 use crate::error::AppError;
 use crate::repo::projects;
 use crate::util::now_iso;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, PgConnection, PgPool};
 
 /// bom_items 表的行（不含 part）。
 #[derive(Debug, Clone, FromRow)]
@@ -81,8 +81,8 @@ fn qty_from_designators(designators: &str) -> i64 {
     }
 }
 
-async fn ensure_part_exists(conn: &mut SqliteConnection, id: i64) -> Result<(), AppError> {
-    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = ?")
+async fn ensure_part_exists(conn: &mut PgConnection, id: i64) -> Result<(), AppError> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -128,10 +128,10 @@ pub fn merge_notes(a: &str, b: &str) -> String {
 
 /// 读取单行 bom_items（不校验工程归属）。
 async fn load_item_row(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     item_id: i64,
 ) -> Result<Option<BomItemRow>, AppError> {
-    let sql = format!("SELECT {BOM_ITEM_COLUMNS} FROM bom_items WHERE id = ?");
+    let sql = format!("SELECT {BOM_ITEM_COLUMNS} FROM bom_items WHERE id = $1");
     let row: Option<BomItemRow> = sqlx::query_as(&sql)
         .bind(item_id)
         .fetch_optional(&mut *conn)
@@ -141,12 +141,12 @@ async fn load_item_row(
 
 /// 读取属于指定工程的 bom_items 行；不属于该工程时返回 None。
 async fn load_item_row_for_project(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
     item_id: i64,
 ) -> Result<Option<BomItemRow>, AppError> {
     let sql = format!(
-        "SELECT {BOM_ITEM_COLUMNS} FROM bom_items WHERE id = ? AND project_id = ?"
+        "SELECT {BOM_ITEM_COLUMNS} FROM bom_items WHERE id = $1 AND project_id = $2"
     );
     let row: Option<BomItemRow> = sqlx::query_as(&sql)
         .bind(item_id)
@@ -158,7 +158,7 @@ async fn load_item_row_for_project(
 
 /// 读取完整 BomItem（含完整 Part）。
 pub async fn load_bom_item(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     item_id: i64,
 ) -> Result<Option<BomItem>, AppError> {
     let Some(row) = load_item_row(conn, item_id).await? else {
@@ -177,7 +177,7 @@ pub async fn load_bom_item(
 
 /// 读取属于指定工程的完整 BomItem（含完整 Part）；不存在或不属于该工程返回 None。
 pub async fn load_bom_item_for_project(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
     item_id: i64,
 ) -> Result<Option<BomItem>, AppError> {
@@ -207,7 +207,7 @@ pub async fn load_bom_item_for_project(
 ///
 /// 返回 `(item_id, merged)`；不自行提交事务，也不刷新 project.updated_at。
 pub async fn add_or_merge_item(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
     part_id: i64,
     designators: &str,
@@ -218,7 +218,7 @@ pub async fn add_or_merge_item(
 ) -> Result<(i64, bool), AppError> {
     let designators = normalize_designators(designators);
     let sql = format!(
-        "SELECT {BOM_ITEM_COLUMNS} FROM bom_items WHERE project_id = ? AND part_id = ? \
+        "SELECT {BOM_ITEM_COLUMNS} FROM bom_items WHERE project_id = $1 AND part_id = $2 \
          ORDER BY id ASC LIMIT 1"
     );
     let existing: Option<BomItemRow> = sqlx::query_as(&sql)
@@ -248,8 +248,8 @@ pub async fn add_or_merge_item(
             row.confirm_status.clone()
         };
         sqlx::query(
-            "UPDATE bom_items SET designators = ?, qty = ?, note = ?, assembly = ?, \
-             confirm_status = ?, updated_at = ? WHERE id = ?",
+            "UPDATE bom_items SET designators = $1, qty = $2, note = $3, assembly = $4, \
+             confirm_status = $5, updated_at = $6 WHERE id = $7",
         )
         .bind(&merged_designators)
         .bind(merged_qty)
@@ -268,9 +268,9 @@ pub async fn add_or_merge_item(
         } else {
             qty.max(1)
         };
-        let res = sqlx::query(
+        let res = sqlx::query_scalar::<_, i64>(
             "INSERT INTO bom_items (project_id, part_id, designators, qty, note, assembly, \
-             confirm_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             confirm_status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         )
         .bind(project_id)
         .bind(part_id)
@@ -281,15 +281,15 @@ pub async fn add_or_merge_item(
         .bind(confirm_status)
         .bind(&now)
         .bind(&now)
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await?;
-        Ok((res.last_insert_rowid(), false))
+        Ok((res, false))
     }
 }
 
 /// POST /api/projects/{id}/items。
 pub async fn add_item(
-    pool: &SqlitePool,
+    pool: &PgPool,
     project_id: i64,
     input: &BomItemCreate,
 ) -> Result<BomItem, AppError> {
@@ -350,7 +350,7 @@ pub async fn add_item(
 ///     的 designators/qty/note 合并进那一行、删除当前行，返回合并后的 BomItem；
 ///   - 否则仅把当前行 part_id 改成新物料。
 pub async fn patch_item(
-    pool: &SqlitePool,
+    pool: &PgPool,
     project_id: i64,
     item_id: i64,
     input: &BomItemPatch,
@@ -417,7 +417,7 @@ pub async fn patch_item(
             // 同工程中另有一行同 part_id（排除当前行）→ 合并进那一行并删除当前行
             let sql = format!(
                 "SELECT {BOM_ITEM_COLUMNS} FROM bom_items \
-                 WHERE project_id = ? AND part_id = ? AND id <> ? ORDER BY id ASC LIMIT 1"
+                 WHERE project_id = $1 AND part_id = $2 AND id <> $3 ORDER BY id ASC LIMIT 1"
             );
             let other: Option<BomItemRow> = sqlx::query_as(&sql)
                 .bind(project_id)
@@ -444,8 +444,8 @@ pub async fn patch_item(
                     other.confirm_status.clone()
                 };
                 sqlx::query(
-                    "UPDATE bom_items SET designators = ?, qty = ?, note = ?, assembly = ?, \
-                     confirm_status = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE bom_items SET designators = $1, qty = $2, note = $3, assembly = $4, \
+                     confirm_status = $5, updated_at = $6 WHERE id = $7",
                 )
                 .bind(&merged_designators)
                 .bind(merged_qty)
@@ -456,7 +456,7 @@ pub async fn patch_item(
                 .bind(other.id)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query("DELETE FROM bom_items WHERE id = ?")
+                sqlx::query("DELETE FROM bom_items WHERE id = $1")
                     .bind(item_id)
                     .execute(&mut *tx)
                     .await?;
@@ -473,8 +473,8 @@ pub async fn patch_item(
         }
         // 仅改当前行 part_id
         sqlx::query(
-            "UPDATE bom_items SET part_id = ?, designators = ?, qty = ?, note = ?, assembly = ?, \
-             confirm_status = ?, updated_at = ? WHERE id = ?",
+            "UPDATE bom_items SET part_id = $1, designators = $2, qty = $3, note = $4, assembly = $5, \
+             confirm_status = $6, updated_at = $7 WHERE id = $8",
         )
         .bind(target_part_id)
         .bind(&designators)
@@ -488,8 +488,8 @@ pub async fn patch_item(
         .await?;
     } else {
         sqlx::query(
-            "UPDATE bom_items SET designators = ?, qty = ?, note = ?, assembly = ?, \
-             confirm_status = ?, updated_at = ? WHERE id = ?",
+            "UPDATE bom_items SET designators = $1, qty = $2, note = $3, assembly = $4, \
+             confirm_status = $5, updated_at = $6 WHERE id = $7",
         )
         .bind(&designators)
         .bind(qty)
@@ -515,14 +515,14 @@ pub async fn patch_item(
 // ---------------------------------------------------------------------------
 
 /// DELETE /api/projects/{id}/items/{item_id}：删除行并刷新工程 updated_at。
-pub async fn delete_item(pool: &SqlitePool, project_id: i64, item_id: i64) -> Result<(), AppError> {
+pub async fn delete_item(pool: &PgPool, project_id: i64, item_id: i64) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     projects::ensure_project_exists(&mut tx, project_id).await?;
     projects::ensure_not_consumed(&mut tx, project_id).await?;
     let row = load_item_row_for_project(&mut tx, project_id, item_id)
         .await?
         .ok_or_else(|| item_not_found(item_id))?;
-    sqlx::query("DELETE FROM bom_items WHERE id = ?")
+    sqlx::query("DELETE FROM bom_items WHERE id = $1")
         .bind(row.id)
         .execute(&mut *tx)
         .await?;

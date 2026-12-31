@@ -1,13 +1,13 @@
 //! 核心 API 集成测试：分类 / 属性 / 物料 / 工程 / BOM 行 / Facets / CSV 导出。
 //!
-//! 每个测试用独立的临时 SQLite 库，通过 `bomcenter::build_app` + `tower::ServiceExt::oneshot`
+//! 每个测试用独立的临时 PostgreSQL 库，通过 `bomcenter::build_app` + `tower::ServiceExt::oneshot`
 //! 直接请求路由，不占用端口。
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use bomcenter::build_app;
 use bomcenter::config::Config;
-use bomcenter::db;
+mod common;
 use bomcenter::state::AppState;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -70,7 +70,7 @@ async fn setup() -> TestApp {
     let data_dir: PathBuf = tmp.path().join("data");
     let web_dir: PathBuf = tmp.path().join("web");
     let cfg = Config::for_tests(data_dir.clone(), web_dir);
-    let pool = db::init_pool(&data_dir.join("bomcenter.db")).await.unwrap();
+    let pool = common::test_pool().await;
     let state = AppState::new(cfg, pool);
     TestApp {
         _tmp: tmp,

@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { App, Button, InputNumber, Modal, Space, Table, Tag, Tooltip } from 'antd';
+import { App, Button, InputNumber, Modal, Space, Table, Tag } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiPost, errorMessage } from '../api/client';
-import type { AddToLibraryItem, AddToLibraryResponse, BomItem, Part } from '../api/types';
+import type { AddToLibraryItem, AddToLibraryResponse, BomItem, Part, PreviewRow } from '../api/types';
 import { formatCount } from './partUtils';
 
 export interface AddToLibraryModalProps {
   open: boolean;
-  projectId: number;
-  /** 当前工程 BOM 行（用于找出未入库物料并汇总用量）。 */
+  projectId?: number;
+  fileRows?: PreviewRow[];
+  onImport?: (quantities: number[]) => Promise<AddToLibraryResponse>;
+  /** 当前工程 BOM 行（用于找出物料并汇总用量）。 */
   items: BomItem[];
   onClose: () => void;
   /** 成功入库后回调（刷新工程详情 / 物料库列表）。 */
@@ -18,15 +20,13 @@ export interface AddToLibraryModalProps {
 
 interface PendingPartRow {
   part_id: number;
-  part: Part;
+  part: Pick<Part, 'value' | 'mpn' | 'supplier_part' | 'package'> & { stock_qty?: number };
   /** BOM 用量合计（按 part_id 汇总各行 qty）。 */
   bomQty: number;
   /** 各行位号合并显示。 */
   designators: string;
   /** 入库数量（用户可改）。 */
-  qty: number;
-  /** 默认入库数量（= BOM 用量），按套数填充时也会更新。 */
-  defaultQty: number;
+  qty: number | null;
 }
 
 const MAX_SETS = 100_000;
@@ -43,41 +43,33 @@ function mergeDesignators(existing: string, incoming: string): string {
   return [...items].join(',');
 }
 
-/** 将 BOM 行中未入库物料按 part_id 汇总。 */
+/** 将 BOM 行中物料按 part_id 汇总。 */
 function buildPendingRows(items: BomItem[]): PendingPartRow[] {
   const map = new Map<number, PendingPartRow>();
   for (const item of items) {
-    if (!item.part || item.part.in_library) continue;
+    if (!item.part) continue;
     const existing = map.get(item.part_id);
     if (existing) {
       existing.bomQty += item.qty;
       existing.designators = mergeDesignators(existing.designators, item.designators || '');
-      existing.defaultQty = existing.bomQty;
-      existing.qty = existing.bomQty;
+
     } else {
       map.set(item.part_id, {
         part_id: item.part_id,
         part: item.part,
         bomQty: item.qty,
         designators: (item.designators || '').trim(),
-        qty: item.qty > 0 ? item.qty : 1,
-        defaultQty: item.qty > 0 ? item.qty : 1,
+        qty: null,
       });
     }
   }
   return [...map.values()];
 }
 
-/**
- * 「添加到物料库」弹窗：
- * - 只列出当前工程 BOM 中尚未入库（`part.in_library === false`）的物料；
- * - 每颗物料可单独填「入库数量」（默认 = BOM 用量）；
- * - 顶部可按「套数」一键填充：入库数量 = BOM 用量 × 套数；
- * - 确认后调用 `POST /api/projects/{id}/parts/add-to-library`。
- */
+
 export default function AddToLibraryModal({
   open,
-  projectId,
+  projectId, fileRows, onImport,
   items,
   onClose,
   onDone,
@@ -86,49 +78,44 @@ export default function AddToLibraryModal({
   const queryClient = useQueryClient();
   const [rows, setRows] = useState<PendingPartRow[]>([]);
   const [selected, setSelected] = useState<React.Key[]>([]);
-  const [sets, setSets] = useState<number>(1);
+  const [sets, setSets] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // 打开时按当前 BOM 重建列表（并按 BOM 用量作为默认入库数量）
+  // 打开时按当前 BOM 重建列表
   useEffect(() => {
     if (!open) return;
-    const pending = buildPendingRows(items);
+    const pending = fileRows?.map((part, part_id) => ({
+      part_id, part, designators: part.designators, bomQty: part.qty, qty: null,
+    })) ?? buildPendingRows(items);
     setRows(pending);
-    setSelected(pending.filter((row) => row.bomQty > 0).map((row) => row.part_id));
-    setSets(1);
+    setSelected(pending.map((row) => row.part_id));
+    setSets(null);
     setSubmitError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, projectId]);
 
   const chosen = useMemo(() => {
     const ids = new Set(selected);
-    return rows.filter((row) => ids.has(row.part_id));
+    return rows.filter((row) => ids.has(row.part_id) && row.qty != null && row.qty !== 0);
   }, [rows, selected]);
 
-  const applySets = () => {
-    const n = Number.isFinite(sets) ? Math.min(Math.max(Math.floor(sets), 1), MAX_SETS) : 1;
-    setRows((prev) =>
-      prev.map((row) => {
-        const next = Math.min(Math.max(row.bomQty * n, 1), MAX_QTY);
-        return { ...row, qty: next, defaultQty: row.bomQty };
-      }),
-    );
-  };
-
-  const resetToBomQty = () => {
-    setRows((prev) => prev.map((row) => ({ ...row, qty: row.defaultQty })));
+  const applySets = (n: number | null) => {
+    setSets(n);
+    setRows(prev => prev.map(row => ({ ...row, qty: n && row.bomQty ? n * row.bomQty : null })));
   };
 
   const updateQty = (partId: number, qty: number | null) => {
     setRows((prev) =>
-      prev.map((row) => (row.part_id === partId ? { ...row, qty: qty ?? 1 } : row)),
+      prev.map((row) => (row.part_id === partId ? { ...row, qty } : row)),
     );
   };
 
   const mutation = useMutation<AddToLibraryResponse, unknown, AddToLibraryItem[]>({
-    mutationFn: (payloadItems) =>
+    mutationFn: (payloadItems) => onImport
+      ? onImport(rows.map(row => chosen.includes(row) ? row.qty ?? 0 : 0))
+      :
       apiPost<AddToLibraryResponse>(`projects/${projectId}/parts/add-to-library`, {
-        items: payloadItems,
+        items: payloadItems, restock: true,
       }),
     onSuccess: (response) => {
       message.success(
@@ -153,13 +140,13 @@ export default function AddToLibraryModal({
     if (!chosen.length) return;
     const payload: AddToLibraryItem[] = chosen.map((row) => ({
       part_id: row.part_id,
-      qty: Math.min(Math.max(Math.floor(row.qty || 1), 1), MAX_QTY),
+      qty: row.qty!,
     }));
     mutation.mutate(payload);
   };
 
   const totalQty = useMemo(
-    () => chosen.reduce((sum, row) => sum + Math.max(1, Math.floor(row.qty || 1)), 0),
+    () => chosen.reduce((sum, row) => sum + (row.qty ?? 0), 0),
     [chosen],
   );
 
@@ -218,8 +205,8 @@ export default function AddToLibraryModal({
       width: 90,
       align: 'right',
       render: (_v, record) => (
-        <span className={record.part.stock_qty > 0 ? undefined : 'muted'}>
-          {formatCount(record.part.stock_qty)}
+        <span className={(record.part.stock_qty ?? 0) > 0 ? undefined : 'muted'}>
+          {record.part.stock_qty == null ? '—' : formatCount(record.part.stock_qty)}
         </span>
       ),
     },
@@ -229,8 +216,8 @@ export default function AddToLibraryModal({
       width: 150,
       render: (_v, record) => (
         <InputNumber
-          min={1}
-          max={MAX_QTY}
+          min={0}
+          placeholder="跳过"
           precision={0}
           value={record.qty}
           onChange={(value) => updateQty(record.part_id, value)}
@@ -259,7 +246,7 @@ export default function AddToLibraryModal({
           key="confirm"
           type="primary"
           loading={mutation.isPending}
-          disabled={!chosen.length}
+          disabled={!chosen.length || chosen.some(r => !Number.isSafeInteger(r.qty) || r.qty! < 1 || r.qty! > MAX_QTY)}
           onClick={handleConfirm}
         >
           确认入库（{chosen.length}）
@@ -272,6 +259,7 @@ export default function AddToLibraryModal({
           {submitError}
         </div>
       )}
+      <p>输入套数自动填充，也可逐项填写实物数量。留空或填 0 跳过，每项最多 100 万件，已有库存累加。</p>
       <div className="add-to-library-toolbar">
         <Space wrap size={8}>
           <span className="muted">按套数填充：</span>
@@ -280,23 +268,18 @@ export default function AddToLibraryModal({
             max={MAX_SETS}
             precision={0}
             value={sets}
-            onChange={(value) => setSets(value ?? 1)}
+            onChange={applySets}
             style={{ width: 110 }}
             aria-label="套数"
           />
-          <Tooltip title="入库数量 = BOM 用量 × 套数（每个物料至少 1）">
-            <Button type="primary" ghost onClick={applySets}>
-              按套数填充
-            </Button>
-          </Tooltip>
-          <Button onClick={resetToBomQty}>重置为 BOM 用量</Button>
+          <Button onClick={() => applySets(null)}>清空数量</Button>
           <span className="muted">
-            已选 {chosen.length} / {rows.length} 种，合计入库 {formatCount(totalQty)} 件
+            本次 {chosen.length} / {rows.length} 种，合计入库 {formatCount(totalQty)} 件
           </span>
         </Space>
       </div>
       {rows.length === 0 ? (
-        <div className="add-to-library-empty muted">当前工程 BOM 中的所有物料都已加入物料库。</div>
+        <div className="add-to-library-empty muted">没有可入库的物料。</div>
       ) : (
         <Table<PendingPartRow>
           className="add-to-library-table"
@@ -304,7 +287,7 @@ export default function AddToLibraryModal({
           rowSelection={{ selectedRowKeys: selected, onChange: setSelected }}
           size="small"
           bordered
-          pagination={false}
+          pagination={rows.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
           columns={columns}
           dataSource={rows}
           scroll={{ x: 960, y: 420 }}

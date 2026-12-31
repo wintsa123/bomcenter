@@ -4,7 +4,7 @@ use crate::api_types::{AttributeCreate, AttributeDef, AttributePatch};
 use crate::domain::attr::compute_value_num;
 use crate::error::AppError;
 use crate::repo::is_unique_violation;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use std::collections::{BTreeMap, HashMap};
 
 /// attribute_defs 表的行。
@@ -52,7 +52,7 @@ struct CountRow {
 }
 
 /// 加载全部属性定义（不含 part_count），按 sort_order, id 排序。
-pub async fn load_defs(conn: &mut SqliteConnection) -> Result<Vec<AttributeDefRow>, AppError> {
+pub async fn load_defs(conn: &mut PgConnection) -> Result<Vec<AttributeDefRow>, AppError> {
     let sql = format!(
         "SELECT {DEF_COLUMNS} FROM attribute_defs d ORDER BY d.sort_order ASC, d.id ASC"
     );
@@ -62,10 +62,10 @@ pub async fn load_defs(conn: &mut SqliteConnection) -> Result<Vec<AttributeDefRo
 
 /// 按 id 查找属性定义。
 pub async fn find_def_by_id(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: i64,
 ) -> Result<Option<AttributeDefRow>, AppError> {
-    let sql = format!("SELECT {DEF_COLUMNS} FROM attribute_defs d WHERE d.id = ?");
+    let sql = format!("SELECT {DEF_COLUMNS} FROM attribute_defs d WHERE d.id = $1");
     let row: Option<AttributeDefRow> = sqlx::query_as(&sql)
         .bind(id)
         .fetch_optional(&mut *conn)
@@ -75,10 +75,10 @@ pub async fn find_def_by_id(
 
 /// 按 key 查找属性定义。
 pub async fn find_def_by_key(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     key: &str,
 ) -> Result<Option<AttributeDefRow>, AppError> {
-    let sql = format!("SELECT {DEF_COLUMNS} FROM attribute_defs d WHERE d.key = ?");
+    let sql = format!("SELECT {DEF_COLUMNS} FROM attribute_defs d WHERE d.key = $1");
     let row: Option<AttributeDefRow> = sqlx::query_as(&sql)
         .bind(key)
         .fetch_optional(&mut *conn)
@@ -88,7 +88,7 @@ pub async fn find_def_by_key(
 
 /// 列出全部属性定义，并附带引用计数（part_attributes 行数）。
 pub async fn list_attributes(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
 ) -> Result<Vec<AttributeDef>, AppError> {
     let defs = load_defs(conn).await?;
     let counts: Vec<CountRow> =
@@ -129,7 +129,7 @@ fn key_exists_error(key: &str) -> AppError {
 
 /// 新建属性定义。
 pub async fn create_attribute(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: &AttributeCreate,
 ) -> Result<AttributeDef, AppError> {
     let label = input.label.trim();
@@ -166,9 +166,9 @@ pub async fn create_attribute(
     if find_def_by_key(&mut tx, &key).await?.is_some() {
         return Err(key_exists_error(&key));
     }
-    let res = sqlx::query(
+    let res = sqlx::query_scalar::<_, i64>(
         "INSERT INTO attribute_defs (key, label, data_type, unit, sort_order, filterable) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(&key)
     .bind(label)
@@ -176,14 +176,14 @@ pub async fn create_attribute(
     .bind(&unit)
     .bind(sort_order)
     .bind(filterable)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await;
     let res = match res {
         Ok(r) => r,
         Err(err) if is_unique_violation(&err) => return Err(key_exists_error(&key)),
         Err(err) => return Err(AppError::from(err)),
     };
-    let id = res.last_insert_rowid();
+    let id = res;
     tx.commit().await?;
     Ok(AttributeDef {
         id,
@@ -199,7 +199,7 @@ pub async fn create_attribute(
 
 /// 修改属性定义（不允许改 key）。data_type 或 unit 变化时重算全部 part_attributes.value_num。
 pub async fn update_attribute(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: i64,
     input: &AttributePatch,
 ) -> Result<AttributeDef, AppError> {
@@ -233,7 +233,7 @@ pub async fn update_attribute(
     let filterable = input.filterable.unwrap_or(existing.filterable);
 
     sqlx::query(
-        "UPDATE attribute_defs SET label = ?, data_type = ?, unit = ?, sort_order = ?, filterable = ? WHERE id = ?",
+        "UPDATE attribute_defs SET label = $1, data_type = $2, unit = $3, sort_order = $4, filterable = $5 WHERE id = $6",
     )
     .bind(&label)
     .bind(&data_type)
@@ -250,7 +250,7 @@ pub async fn update_attribute(
     }
 
     let part_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM part_attributes WHERE attribute_id = ?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM part_attributes WHERE attribute_id = $1")
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
@@ -269,9 +269,9 @@ pub async fn update_attribute(
 }
 
 /// 删除属性定义；级联删除 part_attributes（这里显式删除，避免依赖 PRAGMA）。
-pub async fn delete_attribute(pool: &SqlitePool, id: i64) -> Result<(), AppError> {
+pub async fn delete_attribute(pool: &PgPool, id: i64) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM attribute_defs WHERE id = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM attribute_defs WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -281,11 +281,11 @@ pub async fn delete_attribute(pool: &SqlitePool, id: i64) -> Result<(), AppError
             format!("属性不存在：{id}"),
         ));
     }
-    sqlx::query("DELETE FROM part_attributes WHERE attribute_id = ?")
+    sqlx::query("DELETE FROM part_attributes WHERE attribute_id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM attribute_defs WHERE id = ?")
+    sqlx::query("DELETE FROM attribute_defs WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -301,13 +301,13 @@ struct ValueTextRow {
 
 /// 按新的 data_type / unit 重算某属性全部物料的 value_num。
 pub async fn recompute_values(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     attribute_id: i64,
     data_type: &str,
     unit: &str,
 ) -> Result<(), AppError> {
     let rows: Vec<ValueTextRow> = sqlx::query_as(
-        "SELECT part_id, value_text FROM part_attributes WHERE attribute_id = ? ORDER BY part_id ASC",
+        "SELECT part_id, value_text FROM part_attributes WHERE attribute_id = $1 ORDER BY part_id ASC",
     )
     .bind(attribute_id)
     .fetch_all(&mut *conn)
@@ -315,7 +315,7 @@ pub async fn recompute_values(
     for row in rows {
         let num = compute_value_num(&row.value_text, data_type, unit);
         sqlx::query(
-            "UPDATE part_attributes SET value_num = ? WHERE part_id = ? AND attribute_id = ?",
+            "UPDATE part_attributes SET value_num = $1 WHERE part_id = $2 AND attribute_id = $3",
         )
         .bind(num)
         .bind(row.part_id)
@@ -329,7 +329,7 @@ pub async fn recompute_values(
 /// 把 PartInput.attributes 解析成属性定义 + 规范化后的值（trim、空串视为删除）。
 /// 任何未知 key 立即返回 400 `UNKNOWN_ATTRIBUTE`（details.key）。
 pub async fn resolve_input_attributes(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     attrs: Option<&BTreeMap<String, Option<String>>>,
 ) -> Result<Vec<ResolvedAttr>, AppError> {
     let mut out = Vec::new();
@@ -354,7 +354,7 @@ pub async fn resolve_input_attributes(
 
 /// 写入（覆盖）单个属性值，value_num 由领域规则计算。
 pub async fn upsert_attribute(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     part_id: i64,
     def: &AttributeDefRow,
     value_text: &str,
@@ -362,7 +362,7 @@ pub async fn upsert_attribute(
     let num = compute_value_num(value_text, &def.data_type, &def.unit);
     sqlx::query(
         "INSERT INTO part_attributes (part_id, attribute_id, value_text, value_num) \
-         VALUES (?, ?, ?, ?) \
+         VALUES ($1, $2, $3, $4) \
          ON CONFLICT(part_id, attribute_id) \
          DO UPDATE SET value_text = excluded.value_text, value_num = excluded.value_num",
     )
@@ -377,11 +377,11 @@ pub async fn upsert_attribute(
 
 /// 删除单个物料的某个属性值。
 pub async fn delete_attribute_value(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     part_id: i64,
     attribute_id: i64,
 ) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM part_attributes WHERE part_id = ? AND attribute_id = ?")
+    sqlx::query("DELETE FROM part_attributes WHERE part_id = $1 AND attribute_id = $2")
         .bind(part_id)
         .bind(attribute_id)
         .execute(&mut *conn)
@@ -391,7 +391,7 @@ pub async fn delete_attribute_value(
 
 /// 按“有值则 upsert、空值则删除”的语义写入一批属性。
 pub async fn apply_attribute_changes(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     part_id: i64,
     attrs: &[ResolvedAttr],
 ) -> Result<(), AppError> {
@@ -406,7 +406,7 @@ pub async fn apply_attribute_changes(
 
 /// 某物料现有属性值的 key 集合（用于复用物料时只添加缺失属性）。
 pub async fn existing_attribute_keys(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     part_id: i64,
 ) -> Result<HashMap<i64, String>, AppError> {
     #[derive(FromRow)]
@@ -416,7 +416,7 @@ pub async fn existing_attribute_keys(
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT pa.attribute_id, d.key FROM part_attributes pa \
-         JOIN attribute_defs d ON d.id = pa.attribute_id WHERE pa.part_id = ?",
+         JOIN attribute_defs d ON d.id = pa.attribute_id WHERE pa.part_id = $1",
     )
     .bind(part_id)
     .fetch_all(&mut *conn)
@@ -425,8 +425,8 @@ pub async fn existing_attribute_keys(
 }
 
 /// 删除某物料的全部属性值（删除物料前使用，避免依赖外键级联）。
-pub async fn delete_all_values(conn: &mut SqliteConnection, part_id: i64) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM part_attributes WHERE part_id = ?")
+pub async fn delete_all_values(conn: &mut PgConnection, part_id: i64) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM part_attributes WHERE part_id = $1")
         .bind(part_id)
         .execute(&mut *conn)
         .await?;
@@ -436,7 +436,7 @@ pub async fn delete_all_values(conn: &mut SqliteConnection, part_id: i64) -> Res
 /// 便于外部（如导入模块）在事务内确认属性定义存在时使用的辅助：
 /// 若 key 不存在返回 400 `UNKNOWN_ATTRIBUTE`。
 pub async fn require_def_by_key(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     key: &str,
 ) -> Result<AttributeDefRow, AppError> {
     find_def_by_key(conn, key).await?.ok_or_else(|| {

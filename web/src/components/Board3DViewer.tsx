@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Empty, Spin } from 'antd';
+import { Alert, Button, Empty, Select, Spin } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -20,7 +20,9 @@ type View = 'angled' | 'front' | 'back';
  */
 export default function Board3DViewer({ projectId, height = '56vh' }: Board3DViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [model, setModel] = useState<Board3dModel | null>(null);
+  const [models, setModels] = useState<Board3dModel[]>([]);
+  const [selected, setSelected] = useState(0);
+  const model = models[selected];
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -29,20 +31,21 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
   // 1) 拉取模型
   useEffect(() => {
     let cancelled = false;
-    setModel(null);
+    setModels([]);
     setLoading(true);
     setError(null);
     apiGet<Board3dModel>(`projects/${projectId}/board3d`)
       .then((data) => {
         if (!cancelled) {
-          setModel(data);
+          setSelected(0);
+          setModels([data, ...(data.other_boards ?? [])]);
           setLoading(false);
         }
       })
       .catch((err) => {
         if (!cancelled) {
           setError(errorMessage(err));
-          setModel(null);
+          setModels([]);
           setLoading(false);
         }
       });
@@ -80,44 +83,117 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
     scene.add(pcb);
     const contour = outline?.length >= 3 ? outline : [[0, 0], [width, 0], [width, height], [0, height]];
     const shape = new THREE.Shape(contour.map(([x, y]) => new THREE.Vector2(x, y)));
+    const holes = new Set<string>();
+    for (const [x,y,,, ,hole] of model.pads ?? []) {
+      if (hole < 0.75 || holes.size >= 256 || x <= hole/2 || y <= hole/2 ||
+          x >= width-hole/2 || y >= height-hole/2 || holes.has(`${x},${y}`)) continue;
+      holes.add(`${x},${y}`);
+      const path = new THREE.Path();
+      path.absarc(x, y, hole/2, 0, Math.PI*2, true);
+      shape.holes.push(path);
+    }
     const board = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
-    pcb.add(new THREE.Mesh(board, [
-      new THREE.MeshStandardMaterial({ color: '#147854', roughness: 0.68 }),
-      new THREE.MeshStandardMaterial({ color: '#beaa76', roughness: 0.95 }),
-    ]));
+    // 挤出几何体的默认 UV 为板面毫米坐标，两面使用独立阻焊、铜箔和丝印纹理。
+    const uv = board.getAttribute('uv');
+    const normal = board.getAttribute('normal');
+    const index = board.index;
+    for (let i=0; i<uv.count; i++) uv.setXY(i, uv.getX(i)/width, uv.getY(i)/height);
+    const faces = board.groups[0];
+    const material = (side: number) => {
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(35, 3072 / Math.max(width, height));
+      canvas.width = Math.max(1, Math.ceil(width * scale));
+      canvas.height = Math.max(1, Math.ceil(height * scale));
+      const ctx = canvas.getContext('2d')!;
+      ctx.setTransform(canvas.width/width, 0, 0, -canvas.height/height, 0, canvas.height);
+      ctx.fillStyle = '#086346';
+      ctx.fillRect(0,0,width,height);
+      ctx.lineCap = 'round';
+      for (const [x,y,u,v,w,layer] of model.traces ?? []) {
+        if (layer !== side && layer !== side+2) continue;
+        ctx.strokeStyle = layer === side ? '#127658' : '#f6f7dc';
+        ctx.lineWidth = Math.max(.05,w);
+        ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);ctx.stroke();
+      }
+      for (const [x,y,w,d,a,hole,layer] of model.pads ?? []) {
+        if (layer && layer !== side && !hole && layer !== 12) continue;
+        ctx.save();ctx.translate(x,y);ctx.rotate(a*Math.PI/180);
+        ctx.fillStyle = layer ? '#edc17d' : '#699c81';
+        if (hole > 0) {
+          ctx.beginPath();ctx.arc(0,0,Math.max(w,d,hole)/2,0,2*Math.PI);ctx.fill();
+          if (hole < .75) {
+            ctx.fillStyle = '#112f2d';
+            ctx.beginPath();ctx.arc(0,0,hole/2,0,2*Math.PI);ctx.fill();
+          }
+        } else ctx.fillRect(-w/2,-d/2,w,d);
+        ctx.restore();
+      }
+      ctx.fillStyle = '#f2f3db';
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 1px sans-serif';
+      for (const p of model.components) {
+        if ((p.side === 'bottom') !== (side === 2)) continue;
+        ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.rotation*Math.PI/180);
+        ctx.scale(side === 2 ? -1 : 1,-1);
+        ctx.fillText(p.designator,0,-p.height/2-.18,Math.max(2,p.width));
+        ctx.restore();
+      }
+      const map = new THREE.CanvasTexture(canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = Math.min(8,renderer.capabilities.getMaxAnisotropy());
+      return new THREE.MeshStandardMaterial({ map, roughness: .48 });
+    };
+    const caps = [material(1),material(2)];
+    // Three.js 按底面、顶面顺序生成相同数量的三角形。
+    const half = faces.count / 2;
+    faces.count = half;
+    faces.materialIndex = normal.getZ(index?.getX(0) ?? 0) < 0 ? 1 : 0;
+    board.groups[1].materialIndex = 2;
+    board.addGroup(half,half,1-faces.materialIndex);
+    pcb.add(new THREE.Mesh(board,[...caps,new THREE.MeshStandardMaterial({color:'#bc9d62'})]));
 
-    // 共用几何体与材质，大板只需一次绘制全部元件。
-    const parts = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(),
-      new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.12 }),
-      model.components.length * 3,
-    );
+    const parts = new THREE.InstancedMesh(new THREE.BoxGeometry(),
+      new THREE.MeshStandardMaterial({ roughness:.55 }), model.components.length*3);
+    const metal = new THREE.InstancedMesh(new THREE.BoxGeometry(),
+      new THREE.MeshStandardMaterial({color:'#c5cbd0',roughness:.28,metalness:.38}),
+      (model.pads?.length ?? 0) + model.components.length*2);
+    const barrels = new THREE.InstancedMesh(new THREE.CylinderGeometry(.5,.5,32).rotateX(Math.PI/2),
+      new THREE.MeshStandardMaterial({roughness:.42}),model.components.length*2);
     const pose = new THREE.Object3D();
     const color = new THREE.Color();
-    let count = 0;
-    for (const part of model.components) {
-      const { width: w, height: d, height_mm: h } = part;
-      const angle = THREE.MathUtils.degToRad(part.rotation);
-      const z = part.side === 'bottom' ? -h / 2 : thickness + h / 2;
-      const box = (offset: number, length: number, tint: string) => {
-        pose.position.set(part.x + offset * Math.cos(angle), part.y + offset * Math.sin(angle), z);
-        pose.scale.set(length, d, h);
-        pose.rotation.z = angle;
-        pose.updateMatrix();
-        parts.setMatrixAt(count, pose.matrix);
-        parts.setColorAt(count++, color.set(tint));
-      };
-      if (/^[RC]\d/i.test(part.designator) && w > d * 1.3) {
-        box(0, w * 0.64, /^C/i.test(part.designator) ? '#ce9c65' : '#283142');
-        box(-w * 0.41, w * 0.18, '#c3cbd1');
-        box(w * 0.41, w * 0.18, '#c3cbd1');
-      } else {
-        box(0, w, /^(J|CN|P)\d/i.test(part.designator) ? '#dbd9ce' : '#283142');
+    for (const mesh of [parts,metal,barrels]) mesh.count=0;
+    const place = (mesh: THREE.InstancedMesh,x:number,y:number,z:number,a:number,w:number,d:number,h:number,tint?:string) => {
+      pose.position.set(x,y,z);pose.rotation.z=a;pose.scale.set(w,d,h);pose.updateMatrix();
+      mesh.setMatrixAt(mesh.count,pose.matrix);
+      if (tint) mesh.setColorAt(mesh.count,color.set(tint));
+      mesh.count++;
+    };
+    for (const [x,y,w,d,a,hole,layer] of model.pads ?? []) {
+      if (!hole && w>0 && d>0 && (layer===1 || layer===2))
+        place(metal,x,y,layer===1 ? thickness+.043 : -.043,a*Math.PI/180,w*.93,d*.93,.086);
+    }
+    for (const p of model.components) {
+      const { width:w,height:d,height_mm:h,designator:ref }=p;
+      const a=THREE.MathUtils.degToRad(p.rotation);
+      const side=p.side==='bottom' ? -1 : 1;
+      const base=side===1 ? thickness : 0;
+      const z=base+side*(h/2+.065);
+      if (/^C/i.test(ref) && /electrolytic|cap-smd|cap-th|radial/i.test(p.package ?? '')) {
+        place(barrels,p.x,p.y,z,a,w,d,h,'#243038');
+        place(barrels,p.x,p.y,z+side*h/2,a,w*.94,d*.94,.08,'#c3ced4');
+      } else if (/^[RC]\d/i.test(ref) && w>d*1.2) {
+        place(parts,p.x,p.y,z,a,w*.5,d*.76,h,/^C/i.test(ref)?'#bb8957':'#252933');
+        for (const offset of [-w*.32,w*.32])
+          place(metal,p.x+offset*Math.cos(a),p.y+offset*Math.sin(a),z,a,w*.15,d*.78,h);
+      } else if (/^(J|CN|P)\d/i.test(ref)) {
+        place(parts,p.x,p.y,z,a,w*.92,d*.92,h,/USB/i.test(p.package ?? '')?'#b8bec0':'#dfdac7');
+        place(parts,p.x,p.y,z+side*h*.5,a,w*.72,d*.63,.05,'#393d41');
+      } else if (!/^(MH|TP)\d/i.test(ref)) {
+        place(parts,p.x,p.y,z,a,w*.75,d*.75,h,'#252932');
+        if (/^U/i.test(ref)) place(parts,p.x,p.y,z+side*h/2,a,w*.44,.16,.03,'#818389');
       }
     }
-    parts.count = count;
-    pcb.add(parts);
-
+    pcb.add(parts,metal,barrels);
     const bounds = new THREE.Box3().setFromObject(pcb);
     const center = bounds.getCenter(new THREE.Vector3());
     const span = bounds.getSize(new THREE.Vector3()).length();
@@ -161,7 +237,8 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       observer.disconnect();
       controls.removeEventListener('change', render);
       controls.dispose();
-      parts.dispose();
+      for (const cap of caps) cap.map?.dispose();
+      for (const mesh of [parts,metal,barrels]) mesh.dispose();
       pcb.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
@@ -199,6 +276,9 @@ export default function Board3DViewer({ projectId, height = '56vh' }: Board3DVie
       )}
       {!loading && !error && model && (
         <>
+          {models.length > 1 && <Select aria-label="选择 PCB" value={selected} onChange={setSelected}
+            style={{ width: 'min(420px, 100%)', marginBottom: 8 }}
+            options={models.map((m, value) => ({ value, label: m.name || `PCB ${value + 1}` }))} />}
           <div ref={containerRef} className="board3d-canvas" style={{ height }} />
           <div className="board3d-hint">
             <div>

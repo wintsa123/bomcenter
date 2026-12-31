@@ -5,7 +5,6 @@ import {
   CloudUploadOutlined,
   DeleteOutlined,
   EditOutlined,
-  RightOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
@@ -202,14 +201,13 @@ export default function ProjectsPage() {
                   </div>
                   <div className="project-card-actions">
                     <Button type="link" size="small" icon={<InboxOutlined />}
-                      disabled={!project.pending_part_count}
+                      disabled={!project.line_count}
                       onClick={() => setLibraryId(project.id)}>
                       BOM 入库
                     </Button>
                     <Button
                       type="link"
                       size="small"
-                      icon={<RightOutlined />}
                       onClick={() => navigate(`/projects/${project.id}`)}
                     >
                       进入

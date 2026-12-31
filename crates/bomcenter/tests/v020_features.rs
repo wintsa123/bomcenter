@@ -1,13 +1,13 @@
 //! 0.2.0 新功能集成测试：库存（设置/增减/流水/筛选）、工程状态（扣减/撤销/锁定）、
 //! 设置与 MCP（鉴权、JSON-RPC、9 个工具）、工程图片资产（epro2 提取 → 预览 → 提交 → 读取）。
 //!
-//! 每个测试使用独立临时 SQLite 库与 `tower::ServiceExt::oneshot`，不占用端口。
+//! 每个测试使用独立临时 PostgreSQL 库与 `tower::ServiceExt::oneshot`，不占用端口。
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use bomcenter::build_app;
 use bomcenter::config::Config;
-use bomcenter::db;
+mod common;
 use bomcenter::state::AppState;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -60,7 +60,7 @@ async fn setup() -> TestApp {
     let data_dir: PathBuf = tmp.path().join("data");
     let web_dir: PathBuf = tmp.path().join("web");
     let cfg = Config::for_tests(data_dir.clone(), web_dir);
-    let pool = db::init_pool(&data_dir.join("bomcenter.db")).await.unwrap();
+    let pool = common::test_pool().await;
     let state = AppState::new(cfg, pool);
     TestApp {
         _tmp: tmp,

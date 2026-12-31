@@ -12,7 +12,7 @@ use crate::repo::parts::{PartListQuery, PartSort, StockFilter};
 use crate::state::AppState;
 use crate::util::now_iso;
 use serde_json::{json, Map, Value};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -174,14 +174,14 @@ struct MatchQuery<'a> {
 
 /// 在已有物料中查找匹配项；返回 `(part_id, matched_by)`。
 async fn find_matching_part(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     q: &MatchQuery<'_>,
 ) -> Result<Option<(i64, &'static str)>, AppError> {
     if let Some(sp) = q.supplier_part {
         let norm = crate::domain::dedupe::normalize_supplier_part(sp);
         if !norm.is_empty() {
             let id: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM parts WHERE supplier_part = ? COLLATE NOCASE ORDER BY id ASC LIMIT 1",
+                "SELECT id FROM parts WHERE lower(supplier_part) = lower($1) ORDER BY id ASC LIMIT 1",
             )
             .bind(&norm)
             .fetch_optional(&mut *conn)
@@ -194,7 +194,7 @@ async fn find_matching_part(
     if let Some(mpn) = q.mpn {
         let id: Option<i64> = if let Some(pkg) = q.package {
             sqlx::query_scalar(
-                "SELECT id FROM parts WHERE mpn = ? COLLATE NOCASE AND package = ? COLLATE NOCASE \
+                "SELECT id FROM parts WHERE lower(mpn) = lower($1) AND lower(package) = lower($2) \
                  ORDER BY id ASC LIMIT 1",
             )
             .bind(mpn)
@@ -203,7 +203,7 @@ async fn find_matching_part(
             .await?
         } else {
             sqlx::query_scalar(
-                "SELECT id FROM parts WHERE mpn = ? COLLATE NOCASE ORDER BY id ASC LIMIT 1",
+                "SELECT id FROM parts WHERE lower(mpn) = lower($1) ORDER BY id ASC LIMIT 1",
             )
             .bind(mpn)
             .fetch_optional(&mut *conn)
@@ -216,7 +216,7 @@ async fn find_matching_part(
     if let Some(value) = q.value {
         let id: Option<i64> = if let Some(pkg) = q.package {
             sqlx::query_scalar(
-                "SELECT id FROM parts WHERE value = ? COLLATE NOCASE AND package = ? COLLATE NOCASE \
+                "SELECT id FROM parts WHERE lower(value) = lower($1) AND lower(package) = lower($2) \
                  ORDER BY id ASC LIMIT 1",
             )
             .bind(value)
@@ -225,7 +225,7 @@ async fn find_matching_part(
             .await?
         } else {
             sqlx::query_scalar(
-                "SELECT id FROM parts WHERE value = ? COLLATE NOCASE ORDER BY id ASC LIMIT 1",
+                "SELECT id FROM parts WHERE lower(value) = lower($1) ORDER BY id ASC LIMIT 1",
             )
             .bind(value)
             .fetch_optional(&mut *conn)
@@ -279,15 +279,15 @@ fn alternative_reason(target: &Part, cand: &Part) -> &'static str {
 }
 
 async fn alternatives_for(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     target: &Part,
     limit: usize,
 ) -> Result<Vec<Value>, AppError> {
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM parts WHERE id <> ? AND category_id = ? AND ( \
-             (value <> '' AND value = ? COLLATE NOCASE) OR \
-             (mpn <> '' AND mpn = ? COLLATE NOCASE) OR \
-             (package <> '' AND package = ? COLLATE NOCASE) \
+        "SELECT id FROM parts WHERE id <> $1 AND category_id = $2 AND ( \
+             (value <> '' AND lower(value) = lower($3)) OR \
+             (mpn <> '' AND lower(mpn) = lower($4)) OR \
+             (package <> '' AND lower(package) = lower($5)) \
          ) ORDER BY id ASC LIMIT 60",
     )
     .bind(target.id)
@@ -333,7 +333,7 @@ async fn alternatives_for(
 
 /// 未匹配行的相似物料（按值 / MPN 模糊匹配），帮助 AI 发现“其实库里有”。
 async fn similar_for_unmatched(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     value: Option<&str>,
     mpn: Option<&str>,
     limit: usize,
@@ -358,8 +358,8 @@ async fn similar_for_unmatched(
     for term in terms.iter().take(2) {
         let like = format!("%{}%", term.replace('%', "").replace('_', ""));
         let found: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM parts WHERE value LIKE ? COLLATE NOCASE OR mpn LIKE ? COLLATE NOCASE \
-             OR description LIKE ? COLLATE NOCASE ORDER BY id ASC LIMIT 20",
+            "SELECT id FROM parts WHERE value ILIKE $1 OR mpn ILIKE $2 \
+             OR description ILIKE $3 ORDER BY id ASC LIMIT 20",
         )
         .bind(&like)
         .bind(&like)
@@ -631,7 +631,7 @@ async fn inventory_overview(state: &AppState, _args: &Value) -> Result<Value, Ap
     // 当前缺料/被占满的物料（可用量 <= 0），按可用量升序取前 12 个
     let low_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT p.id FROM parts p \
-         WHERE p.in_library = 1 AND (p.stock_qty - (SELECT COALESCE(SUM(bi.qty), 0) FROM bom_items bi \
+         WHERE p.in_library = 1 AND (p.stock_qty - (SELECT COALESCE(SUM(bi.qty)::bigint, 0) FROM bom_items bi \
              JOIN projects pr ON pr.id = bi.project_id \
              WHERE bi.part_id = p.id AND pr.status = 'active' AND pr.stock_consumed = 0)) <= 0 \
          ORDER BY p.stock_qty ASC, p.id ASC LIMIT 12",
@@ -1084,15 +1084,15 @@ async fn save_bom(state: &AppState, args: &Value) -> Result<Value, AppError> {
     }
 
     let now = now_iso();
-    let res = sqlx::query(
+    let res = sqlx::query_scalar::<_, i64>(
         "INSERT INTO projects (name, description, source_type, source_file, status, created_at, updated_at) \
-         VALUES (?, ?, 'mcp', '', 'active', ?, ?)",
+         VALUES ($1, $2, 'mcp', '', 'active', $3, $4) RETURNING id",
     )
     .bind(&name)
     .bind(&full_description)
     .bind(&now)
     .bind(&now)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await;
     let res = match res {
         Ok(r) => r,
@@ -1104,7 +1104,7 @@ async fn save_bom(state: &AppState, args: &Value) -> Result<Value, AppError> {
         }
         Err(err) => return Err(AppError::from(err)),
     };
-    let project_id = res.last_insert_rowid();
+    let project_id = res;
 
     let mut lines_created: i64 = 0;
     let mut lines_merged: i64 = 0;
@@ -1235,4 +1235,4 @@ async fn get_guides(state: &AppState, _args: &Value) -> Result<Value, AppError> 
 
 /// 供 `inventory_overview` 等复用的占位（避免未使用导入告警）。
 #[allow(dead_code)]
-async fn _pool_hint(_pool: &SqlitePool) {}
+async fn _pool_hint(_pool: &PgPool) {}

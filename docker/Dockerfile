@@ -1,7 +1,7 @@
 # BOM 配件库（bomcenter）多阶段构建 —— 运行镜像只含编译产物，不含任何源码
 #
 # 在仓库根目录构建：
-#   docker build -f docker/Dockerfile -t bomcenter:0.3.0 .
+#   docker build -f docker/Dockerfile -t bomcenter:0.4.0 .
 # 或者使用脚本：scripts/build-docker.sh
 #
 # 三个阶段（前两个只用于编译，不会进入最终镜像）：
@@ -55,7 +55,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---------------------------------------------------------------------------
-# 阶段 2：构建后端（Rust / axum / SQLite）
+# 阶段 2：构建后端（Rust / axum / PostgreSQL）
 # ---------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS server
 
@@ -78,8 +78,9 @@ COPY crates/ ./crates/
 # VERSION 不参与编译，但保留在上下文中方便后续扩展（如 --build-arg）。
 COPY VERSION ./
 
-# 不依赖 BuildKit 专属语法；在普通 Docker 构建器下也可用。
-RUN cargo build --release --locked -p bomcenter
+RUN --mount=type=cache,target=/src/target \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --release --locked -p bomcenter && cp target/release/bomcenter /out-server
 
 # 运行镜像要用的空数据目录：在构建阶段创建并改属主，最终镜像里就不用再 chown
 # （在运行镜像里 `chown -R /data /app` 会触发 overlay 复制，白白多出一层，约 10MB）。
@@ -95,7 +96,7 @@ WORKDIR /app
 
 # 用数字 UID/GID 10001（与 0.2.0 及更早版本一致：已有数据卷里的文件属主是 10001，可直接升级）。
 # --chown 在 COPY 时直接设定属主，避免额外的 chown 层。
-COPY --from=server --chown=10001:10001 /src/target/release/bomcenter /app/bomcenter
+COPY --from=server --chown=10001:10001 /out-server /app/bomcenter
 COPY --from=web --chown=10001:10001 /src/web/dist /app/www
 COPY --from=server --chown=10001:10001 /out/data /data
 

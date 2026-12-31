@@ -18,6 +18,8 @@ import type {
   PreviewResponse,
   ProjectSummary,
 } from '../../api/types';
+import AddToLibraryModal from '../AddToLibraryModal';
+import type { PreviewRow } from '../../api/types';
 import ImportWarnings from './ImportWarnings';
 import ImportDoneStep from './ImportDoneStep';
 import ImportPreviewStep from './ImportPreviewStep';
@@ -84,6 +86,7 @@ export default function ImportModal({
   const queryClient = useQueryClient();
 
   // —— 向导步骤与预览 ——
+  const [batch, setBatch] = useState<{ rows: PreviewRow[]; body: ImportCommitRequest }>();
   const [step, setStep] = useState<WizardStep>('upload');
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -129,6 +132,7 @@ export default function ImportModal({
     previewSeqRef.current += 1;
     defaultAppliedRef.current = false;
     setStep('upload');
+    setBatch(undefined);
     setPreview(null);
     setUploading(false);
     setUploadError(null);
@@ -227,7 +231,7 @@ export default function ImportModal({
     apiUpload<PreviewResponse>('import/preview', form)
       .then((res) => {
         if (seq !== uploadSeqRef.current) return;
-        if (library && res.kind !== 'table') throw new Error('请上传 CSV 或 Excel 清单');
+
         applyPreviewResponse(res, { initial: true });
         setStep('preview');
       })
@@ -483,9 +487,11 @@ export default function ImportModal({
     setSubmitError(null);
     setExistingProjectId(null);
     try {
-      const res = library
-        ? await apiPost<LibraryResult>('import/library', body)
-        : await apiPost<ImportCommitResponse>('import/commit', body);
+      if (library) {
+        setBatch({ body, rows: await apiPost<PreviewRow[]>('import/library/rows', body) });
+        return;
+      }
+      const res = await apiPost<ImportCommitResponse>('import/commit', body);
       void queryClient.invalidateQueries({ queryKey: ['part'] });
       void queryClient.invalidateQueries({ queryKey: ['categories'] });
       setResult(res);
@@ -550,7 +556,7 @@ export default function ImportModal({
   return (
     <Modal
       open={open}
-      title={library ? '导入 BOM 清单到物料库' : '导入工程'}
+      title={library ? '导入 BOM / 工程到物料库' : '导入工程'}
       width={1100}
       footer={null}
       onCancel={handleCancel}
@@ -565,7 +571,7 @@ export default function ImportModal({
         current={STEP_INDEX[step]}
         size="small"
         items={[
-          { title: '上传文件', description: library ? '选择 BOM 清单' : '选择工程或 BOM 文件' },
+          { title: '上传文件', description: library ? '选择清单或工程文件' : '选择工程或 BOM 文件' },
           { title: '预览与确认', description: library ? '核对实物数量' : '检查解析结果并设置工程' },
           { title: '完成', description: '查看导入结果' },
         ]}
@@ -599,10 +605,18 @@ export default function ImportModal({
         />
       )}
 
+      {batch && <AddToLibraryModal open items={[]} fileRows={batch.rows}
+        onClose={() => setBatch(undefined)}
+        onImport={async quantities => {
+          const res = await apiPost<LibraryResult>('import/library', { ...batch.body, quantities });
+          setResult(res);
+          return { ...res, parts: [] };
+        }}
+        onDone={() => { setBatch(undefined); setStep('done'); }} />}
       {step === 'done' && result && 'added' in result && (
         <>
           <Result status="success" title="入库完成"
-            subTitle={`新增 ${result.added} 种，共 ${result.total_qty} 件，跳过已入库物料 ${result.skipped} 种`}
+            subTitle={`入库 ${result.added} 种，共 ${result.total_qty} 件`}
             extra={<Button type="primary" onClick={() => onDone()}>查看物料库</Button>} />
           <ImportWarnings warnings={result.warnings} />
         </>

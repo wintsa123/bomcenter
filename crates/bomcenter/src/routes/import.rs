@@ -21,6 +21,7 @@ const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/import/preview", post(preview))
+        .route("/import/library/rows", post(library_rows))
         .route("/import/library", post(library))
         .route("/import/commit", post(commit))
         .route("/import/preview-asset/{token}/{key}", get(preview_asset))
@@ -146,9 +147,17 @@ async fn preview(
     }
 }
 
-async fn library(
+async fn library_rows(
     State(state): State<AppState>,
     payload: Result<Json<PreviewJsonRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Vec<crate::api_types::PreviewRow>>, AppError> {
+    let req = crate::repo::query::parse_json(payload)?;
+    Ok(Json(import::commit::library_rows(&state, &req)?))
+}
+
+async fn library(
+    State(state): State<AppState>,
+    payload: Result<Json<import::commit::LibraryRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<import::commit::LibraryResult>, AppError> {
     let req = crate::repo::query::parse_json(payload)?;
     Ok(Json(import::commit::import_library(&state, req).await?))
@@ -189,7 +198,7 @@ async fn preview_asset(
         ));
     };
     let lower = key.to_lowercase();
-    let mime = if lower.ends_with(".webp") {
+    let mime = if lower.ends_with(".svg") { "image/svg+xml" } else if lower.ends_with(".webp") {
         "image/webp"
     } else if lower.ends_with(".png") {
         "image/png"
@@ -200,6 +209,7 @@ async fn preview_asset(
     };
     let mut resp = (StatusCode::OK, data).into_response();
     let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(mime),

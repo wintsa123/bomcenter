@@ -35,6 +35,7 @@ async fn get_project_asset(
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     let mut resp = (StatusCode::OK, data).into_response();
     let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
     headers.insert(header::CONTENT_TYPE, content_type);
     headers.insert(
         header::CACHE_CONTROL,

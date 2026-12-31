@@ -15,7 +15,7 @@ use crate::error::AppError;
 use crate::repo::parts;
 use crate::util::now_iso;
 use serde_json::json;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, PgConnection, PgPool};
 
 /// 单颗物料库存允许的上限（防止误输入天文数字）。
 pub const MAX_STOCK_QTY: i64 = 1_000_000_000;
@@ -35,7 +35,7 @@ struct MovementRow {
 
 /// 写一条库存流水（不自行开事务，由调用方在事务内调用）。
 pub async fn write_movement(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     batch_id: &str,
     part_id: i64,
     project_id: Option<i64>,
@@ -45,7 +45,7 @@ pub async fn write_movement(
 ) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO stock_movements (batch_id, part_id, project_id, delta, kind, note, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(batch_id)
     .bind(part_id)
@@ -71,8 +71,8 @@ fn invalid_stock(message: impl Into<String>) -> AppError {
     AppError::bad_request("INVALID_STOCK", message)
 }
 
-async fn ensure_part_exists(conn: &mut SqliteConnection, part_id: i64) -> Result<(), AppError> {
-    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = ?")
+async fn ensure_part_exists(conn: &mut PgConnection, part_id: i64) -> Result<(), AppError> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = $1")
         .bind(part_id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -87,7 +87,7 @@ async fn ensure_part_exists(conn: &mut SqliteConnection, part_id: i64) -> Result
 
 /// GET /api/parts/{id}/stock-movements?limit=50：按 id 倒序返回最近流水。
 pub async fn list_movements(
-    pool: &SqlitePool,
+    pool: &PgPool,
     part_id: i64,
     limit: i64,
 ) -> Result<StockMovementsResponse, AppError> {
@@ -98,7 +98,7 @@ pub async fn list_movements(
         "SELECT m.id, m.batch_id, m.part_id, m.project_id, pr.name AS project_name, m.delta, \
          m.kind, m.note, m.created_at \
          FROM stock_movements m LEFT JOIN projects pr ON pr.id = m.project_id \
-         WHERE m.part_id = ? ORDER BY m.id DESC LIMIT ?",
+         WHERE m.part_id = $1 ORDER BY m.id DESC LIMIT $2",
     )
     .bind(part_id)
     .bind(limit)
@@ -128,7 +128,7 @@ pub async fn list_movements(
 /// - `delta` 不得为 0；结果 < 0 时返回 400 `INSUFFICIENT_STOCK`（禁止把库存调成负数）；
 ///   写入 `adjust` 流水。
 pub async fn update_stock(
-    pool: &SqlitePool,
+    pool: &PgPool,
     part_id: i64,
     req: &StockUpdateRequest,
 ) -> Result<Part, AppError> {
@@ -166,7 +166,7 @@ pub async fn update_stock(
     };
 
     let mut tx = pool.begin().await?;
-    let current: Option<i64> = sqlx::query_scalar("SELECT stock_qty FROM parts WHERE id = ?")
+    let current: Option<i64> = sqlx::query_scalar("SELECT stock_qty FROM parts WHERE id = $1 FOR UPDATE")
         .bind(part_id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -193,7 +193,7 @@ pub async fn update_stock(
     };
 
     let now = now_iso();
-    sqlx::query("UPDATE parts SET stock_qty = ?, updated_at = ? WHERE id = ?")
+    sqlx::query("UPDATE parts SET stock_qty = $1, updated_at = $2 WHERE id = $3")
         .bind(final_qty)
         .bind(&now)
         .bind(part_id)
@@ -234,7 +234,7 @@ struct ConsumeLine {
 ///   整个事务回滚（不部分扣减）；
 /// - `allow_negative=true` 时可把库存扣成负数，返回的 `shortages` 记录实际缺口。
 pub async fn consume_project(
-    pool: &SqlitePool,
+    pool: &PgPool,
     project_id: i64,
     req: &ConsumeRequest,
 ) -> Result<ConsumeResponse, AppError> {
@@ -243,7 +243,7 @@ pub async fn consume_project(
 
     let mut tx = pool.begin().await?;
     let row: Option<i64> =
-        sqlx::query_scalar("SELECT stock_consumed FROM projects WHERE id = ?")
+        sqlx::query_scalar("SELECT stock_consumed FROM projects WHERE id = $1 FOR UPDATE")
             .bind(project_id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -262,7 +262,7 @@ pub async fn consume_project(
 
     // 按物料聚合本工程用量（同一物料多行时合并扣减）。
     let line_rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT part_id, SUM(qty) AS qty FROM bom_items WHERE project_id = ? \
+        "SELECT part_id, SUM(qty)::bigint AS qty FROM bom_items WHERE project_id = $1 \
          GROUP BY part_id ORDER BY part_id ASC",
     )
     .bind(project_id)
@@ -279,7 +279,7 @@ pub async fn consume_project(
     let mut shortages: Vec<StockShortage> = Vec::new();
     for (part_id, qty) in line_rows {
         let part_row: Option<(String, String, i64)> =
-            sqlx::query_as("SELECT value, package, stock_qty FROM parts WHERE id = ?")
+            sqlx::query_as("SELECT value, package, stock_qty FROM parts WHERE id = $1 FOR UPDATE")
                 .bind(part_id)
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -315,7 +315,7 @@ pub async fn consume_project(
     let mut total_qty: i64 = 0;
     for line in &lines {
         total_qty += line.qty;
-        sqlx::query("UPDATE parts SET stock_qty = stock_qty - ?, updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE parts SET stock_qty = stock_qty - $1, updated_at = $2 WHERE id = $3")
             .bind(line.qty)
             .bind(&now)
             .bind(line.part_id)
@@ -333,7 +333,7 @@ pub async fn consume_project(
         .await?;
     }
     sqlx::query(
-        "UPDATE projects SET stock_consumed = 1, consumed_at = ?, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET stock_consumed = 1, consumed_at = $1, updated_at = $2 WHERE id = $3",
     )
     .bind(&now)
     .bind(&now)
@@ -355,12 +355,12 @@ pub async fn consume_project(
 
 /// POST /api/projects/{id}/unconsume：按最近一次 consume 批次恢复库存。
 pub async fn unconsume_project(
-    pool: &SqlitePool,
+    pool: &PgPool,
     project_id: i64,
 ) -> Result<UnconsumeResponse, AppError> {
     let mut tx = pool.begin().await?;
     let row: Option<i64> =
-        sqlx::query_scalar("SELECT stock_consumed FROM projects WHERE id = ?")
+        sqlx::query_scalar("SELECT stock_consumed FROM projects WHERE id = $1 FOR UPDATE")
             .bind(project_id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -378,7 +378,7 @@ pub async fn unconsume_project(
     }
 
     let batch: Option<String> = sqlx::query_scalar(
-        "SELECT batch_id FROM stock_movements WHERE project_id = ? AND kind = 'consume' \
+        "SELECT batch_id FROM stock_movements WHERE project_id = $1 AND kind = 'consume' \
          ORDER BY id DESC LIMIT 1",
     )
     .bind(project_id)
@@ -392,7 +392,7 @@ pub async fn unconsume_project(
     };
 
     let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT part_id, delta FROM stock_movements WHERE batch_id = ? AND kind = 'consume'",
+        "SELECT part_id, delta FROM stock_movements WHERE batch_id = $1 AND kind = 'consume'",
     )
     .bind(&batch_id)
     .fetch_all(&mut *tx)
@@ -406,7 +406,7 @@ pub async fn unconsume_project(
         if restore == 0 {
             continue;
         }
-        sqlx::query("UPDATE parts SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE parts SET stock_qty = stock_qty + $1, updated_at = $2 WHERE id = $3")
             .bind(restore)
             .bind(&now)
             .bind(part_id)
@@ -426,7 +426,7 @@ pub async fn unconsume_project(
     }
 
     sqlx::query(
-        "UPDATE projects SET stock_consumed = 0, consumed_at = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET stock_consumed = 0, consumed_at = NULL, updated_at = $1 WHERE id = $2",
     )
     .bind(&now)
     .bind(project_id)

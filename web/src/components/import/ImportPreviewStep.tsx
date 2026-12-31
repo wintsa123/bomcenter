@@ -68,7 +68,7 @@ export default function ImportPreviewStep({
         <Space size={12} wrap>
           <Tag color={isTable ? 'blue' : 'purple'}>{isTable ? '表格 BOM' : '工程 / EDA 文件'}</Tag>
           <span>识别格式：{preview.detected_format ? detectedFormatLabel(preview.detected_format) : '未知'}</span>
-          {preview.has_board_model && (
+          {!library && preview.has_board_model && (
             <Tag color="green" title="导入后可在工程详情页查看 PCB 3D 预览">
               可查看 3D
             </Tag>
@@ -103,7 +103,7 @@ export default function ImportPreviewStep({
 
       <ImportWarnings warnings={preview.warnings} />
 
-      {assets.length > 0 && (
+      {!library && assets.length > 0 && (
         <div className="import-assets">
           <div className="import-section-title">
             原理图 / PCB 预览
@@ -215,7 +215,7 @@ export default function ImportPreviewStep({
             type="info"
             showIcon
             message="已自动解析为分组后的 BOM 行"
-            description="嘉立创工程文件无需手动字段映射，确认下方的工程设置后即可导入。"
+            description="已从工程文件提取 BOM，无需手动映射字段。"
           />
           {jlcEmpty ? (
             <Empty
@@ -241,7 +241,7 @@ export default function ImportPreviewStep({
 
       {library ? (
         <Alert type={project.submitError ? 'error' : 'info'} showIcon
-          message={project.submitError || '请确认清单数量与手头实物一致。相同物料合并计数，已入库物料跳过，不创建工程。'} />
+          message={project.submitError || '下一步填写套数或单项实物数量。只导入 BOM，不创建工程。'} />
       ) : <ImportProjectSettings {...project} disabled={submitting} />}
 
       <div className="import-footer">
@@ -258,7 +258,7 @@ export default function ImportPreviewStep({
             disabled={submitting || submitBlockedReason !== null}
             onClick={onSubmit}
           >
-            {library ? '确认入库' : '开始导入'}
+            {library ? '填写入库数量' : '开始导入'}
           </Button>
         </div>
       </div>

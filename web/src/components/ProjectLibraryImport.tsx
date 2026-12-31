@@ -34,8 +34,8 @@ export default function ProjectLibraryImport({
           placeholder="选择工程" notFoundContent="没有可选工程" onChange={setId}
           options={projects.data?.map((p) => ({
             value: p.id,
-            label: `${p.name}（${p.pending_part_count} 种待入库）`,
-            disabled: !p.pending_part_count,
+            label: `${p.name}（${p.part_count} 种物料）`,
+            disabled: !p.line_count,
           }))} />
       )}
     </Modal>

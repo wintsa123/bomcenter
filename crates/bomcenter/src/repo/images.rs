@@ -15,7 +15,7 @@ use crate::repo::parts;
 use crate::util::now_iso;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, PgPool};
 
 const SEARCH_URL: &str =
     "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList";
@@ -65,10 +65,10 @@ impl PartImageRow {
     }
 }
 
-async fn load_row(pool: &SqlitePool, part_id: i64) -> Result<Option<PartImageRow>, AppError> {
+async fn load_row(pool: &PgPool, part_id: i64) -> Result<Option<PartImageRow>, AppError> {
     let row = sqlx::query_as::<_, PartImageRow>(
         "SELECT part_id, status, mime, width, height, source_url, source, data, checked_at, updated_at \
-         FROM part_images WHERE part_id = ?",
+         FROM part_images WHERE part_id = $1",
     )
     .bind(part_id)
     .fetch_optional(pool)
@@ -77,7 +77,7 @@ async fn load_row(pool: &SqlitePool, part_id: i64) -> Result<Option<PartImageRow
 }
 
 async fn upsert_row(
-    pool: &SqlitePool,
+    pool: &PgPool,
     part_id: i64,
     status: &str,
     mime: &str,
@@ -90,7 +90,7 @@ async fn upsert_row(
     let now = now_iso();
     sqlx::query(
         "INSERT INTO part_images (part_id, status, mime, width, height, source_url, source, data, checked_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
          ON CONFLICT(part_id) DO UPDATE SET status = excluded.status, mime = excluded.mime, \
          width = excluded.width, height = excluded.height, source_url = excluded.source_url, \
          source = excluded.source, data = excluded.data, checked_at = excluded.checked_at, \
@@ -255,7 +255,7 @@ async fn download_image(
 pub async fn get_or_fetch(
     client: &reqwest::Client,
     image_fetch: bool,
-    pool: &SqlitePool,
+    pool: &PgPool,
     part_id: i64,
 ) -> Result<Option<ImageData>, AppError> {
     let mut conn = pool.acquire().await?;
@@ -385,13 +385,13 @@ pub async fn get_or_fetch(
 
 /// 用户上传图片（png/jpeg/webp，<= 2MB），写入缓存并标记 source=upload。
 pub async fn save_uploaded(
-    pool: &SqlitePool,
+    pool: &PgPool,
     part_id: i64,
     raw_content_type: &str,
     data: &[u8],
 ) -> Result<Part, AppError> {
     let mut conn = pool.acquire().await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = $1")
         .bind(part_id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -434,9 +434,9 @@ pub async fn save_uploaded(
 }
 
 /// 清除缓存（下次 GET 会重新抓取）。
-pub async fn clear(pool: &SqlitePool, part_id: i64) -> Result<(), AppError> {
+pub async fn clear(pool: &PgPool, part_id: i64) -> Result<(), AppError> {
     let mut conn = pool.acquire().await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = $1")
         .bind(part_id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -447,7 +447,7 @@ pub async fn clear(pool: &SqlitePool, part_id: i64) -> Result<(), AppError> {
         ));
     }
     drop(conn);
-    sqlx::query("DELETE FROM part_images WHERE part_id = ?")
+    sqlx::query("DELETE FROM part_images WHERE part_id = $1")
         .bind(part_id)
         .execute(pool)
         .await?;

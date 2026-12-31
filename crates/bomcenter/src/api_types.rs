@@ -547,6 +547,8 @@ pub struct PreviewResponse {
 /// 添加到物料库请求：每个物料一项，qty 为本次入库的现有库存数量。
 #[derive(Debug, Clone, Deserialize)]
 pub struct AddToLibraryRequest {
+    #[serde(default)]
+    pub restock: bool,
     pub items: Vec<AddToLibraryItem>,
 }
 
@@ -613,11 +615,8 @@ pub struct ProjectSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImportCommitRequest {
-    pub token: String,
-    pub sheet: Option<String>,
-    pub header_row: Option<usize>,
-    pub mapping: Option<ColumnMapping>,
-    pub attribute_columns: Option<Vec<usize>>,
+    #[serde(flatten)]
+    pub preview: PreviewJsonRequest,
     pub project: ProjectSpec,
     pub mode: ImportMode,
     pub target_project_id: Option<i64>,

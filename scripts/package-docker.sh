@@ -44,7 +44,7 @@ mkdir -p "$DIST"
 
 # 1) 部署用 compose：把 image 固定为实际镜像名（替换 deploy 文件里的 ${BOMCENTER_IMAGE:-...} 默认值）
 echo "==> 生成 $DIST/docker-compose.yml（image: $IMAGE）"
-sed -E "s|^([[:space:]]*image:).*|\1 ${IMAGE}|" "$ROOT/docker/docker-compose.deploy.yml" > "$DIST/docker-compose.yml"
+sed -E "s|^([[:space:]]*image:).*BOMCENTER_IMAGE.*|\1 ${IMAGE}|" "$ROOT/docker/docker-compose.deploy.yml" > "$DIST/docker-compose.yml"
 
 # 2) 离线部署说明
 echo "==> 生成 $DIST/README-Docker.md"
@@ -52,7 +52,7 @@ cat > "$DIST/README-Docker.md" <<'EOF'
 # BOM 配件库 Docker 离线部署
 
 - 镜像：`__IMAGE__`
-- 数据卷：`bomcenter_bomcenter-data`（挂载到容器内 `/data`，包含 SQLite 数据库与导入暂存目录）
+- 数据卷：`bomcenter_bomcenter-data`（挂载到容器内 `/data`，仅导入暂存，数据库在 bomcenter_postgres-data）
 - 默认访问地址：`http://<宿主机 IP>:18086/`
 
 ## 包含文件
@@ -74,6 +74,8 @@ cat > "$DIST/README-Docker.md" <<'EOF'
 2. 启动（在 `docker-compose.yml` 所在目录执行；端口 18086、数据卷会自动创建）：
 
    ```bash
+   umask 077
+   test -f .env || echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" > .env
    docker compose -f docker-compose.yml up -d
    ```
 
@@ -90,31 +92,13 @@ cat > "$DIST/README-Docker.md" <<'EOF'
 ## 修改端口 / 升级 / 卸载
 
 - 改端口：编辑 `docker-compose.yml` 中 `ports` 左侧（例如 `"8088:8080"`），再 `docker compose -f docker-compose.yml up -d`。
-- 升级：`docker load -i bomcenter-<新版本>-image.tar.gz` 后 `docker compose -f docker-compose.yml up -d`；数据卷保留，不需要迁移。
+- 升级：`docker load -i bomcenter-<新版本>-image.tar.gz` 后 `docker compose -f docker-compose.yml up -d`；从 0.3.0 升级请先按仓库 README 迁移旧库。
 - 停止：`docker compose -f docker-compose.yml down`（数据卷保留）。
 - 停止并删除数据（谨慎）：`docker compose -f docker-compose.yml down -v`。
 
 ## 备份与恢复
 
-数据卷名以 `docker compose -f docker-compose.yml config` 输出的 `volumes` 为准（默认 `bomcenter_bomcenter-data`）。
-
-运行镜像是 distroless（没有 shell 与 `tar`），备份/恢复用一次性的 `busybox` 容器挂载同一个数据卷：
-
-```bash
-# 备份（先停容器，保证 SQLite WAL 文件一致）
-docker compose -f docker-compose.yml stop bomcenter
-docker run --rm \
-  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
-  busybox tar czf /backup/bomcenter-backup-$(date +%F).tgz -C /data .
-docker compose -f docker-compose.yml start bomcenter
-
-# 恢复（先停容器，清空卷后解压）
-docker compose -f docker-compose.yml stop bomcenter
-docker run --rm \
-  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
-  busybox sh -c 'rm -rf /data/* && tar xzf /backup/bomcenter-backup-YYYY-MM-DD.tgz -C /data --no-same-owner'
-docker compose -f docker-compose.yml start bomcenter
-```
+使用 `docker compose exec -T db pg_dump -U bomcenter -Fc bomcenter > bomcenter.dump` 备份数据库。妥善保存备份与 .env。恢复请在空库执行 `docker compose exec -T db pg_restore --exit-on-error -U bomcenter -d bomcenter < bomcenter.dump`。
 
 ## 注意
 
@@ -132,7 +116,8 @@ if [ "$SAVE" -eq 1 ]; then
   TMP="$TAR.tmp"
   trap 'rm -f "$TMP"' EXIT
   echo "==> 导出镜像：docker save $IMAGE | gzip > $TAR"
-  docker save "$IMAGE" | gzip -c > "$TMP"
+  docker image inspect pgvector/pgvector:pg16 >/dev/null 2>&1 || docker pull pgvector/pgvector:pg16
+  docker save "$IMAGE" pgvector/pgvector:pg16 | gzip -c > "$TMP"
   mv "$TMP" "$TAR"
   trap - EXIT
 fi

@@ -1,26 +1,17 @@
 # 数据模型与领域规则
 
-本文描述 `bomcenter` 的持久化结构、内置数据、去重/归类/位号规则、BOM 合并语义与读模型。所有内容以仓库代码为准：表结构见 [`crates/bomcenter/migrations/0001_init.sql`](../crates/bomcenter/migrations/0001_init.sql)，领域规则见 [`crates/bomcenter/src/domain/`](../crates/bomcenter/src/domain/)，读写逻辑见 [`crates/bomcenter/src/repo/`](../crates/bomcenter/src/repo/)。
+本文描述 `bomcenter` 的持久化结构、内置数据、去重/归类/位号规则、BOM 合并语义与读模型。所有内容以仓库代码为准：表结构见 [`crates/bomcenter/migrations/0001_postgres.sql`](../crates/bomcenter/migrations/0001_postgres.sql)，领域规则见 [`crates/bomcenter/src/domain/`](../crates/bomcenter/src/domain/)，读写逻辑见 [`crates/bomcenter/src/repo/`](../crates/bomcenter/src/repo/)。
 
 ## 1. 存储位置与运行时参数
 
 | 项 | 值 |
 | --- | --- |
 | 数据目录 | `BOM_DATA_DIR`（本地默认 `data`，Docker 为 `/data`） |
-| 主数据库 | `<BOM_DATA_DIR>/bomcenter.db`（SQLite 3） |
-| WAL 文件 | `bomcenter.db-wal`、`bomcenter.db-shm`（运行时由 SQLite 维护） |
-| 导入暂存 | `<BOM_DATA_DIR>/staging/<token>.json`（解析结果 JSON，按 `BOM_STAGING_TTL_SECS` 过期） |
-| 迁移 | 编译期通过 `sqlx::migrate!("./migrations")` 内嵌进二进制，启动时自动执行；当前有 `0001_init.sql`、`0002_stock_projects.sql`、`0003_library_images_3d.sql` |
+| 主数据库 | PostgreSQL 16，连接地址由 `DATABASE_URL` 指定 |
+| 导入暂存 | `<BOM_DATA_DIR>/staging/` |
+| 初始结构 | `0001_postgres.sql`，由 SQLx 在启动时应用 |
 
-SQLite 连接参数（`crates/bomcenter/src/db.rs`）：
-
-- `journal_mode = WAL`，`synchronous = NORMAL`，`foreign_keys = ON`，`busy_timeout = 10s`
-- 连接池 `max_connections = 6`，获取连接超时 15s，数据库文件不存在时自动创建
-- 迁移在连接池建立后立即执行
-
-备份时必须同时包含 `bomcenter.db`、`bomcenter.db-wal`、`bomcenter.db-shm`，或者先停服务再拷（见 README 的备份小节）。
-
-时间戳统一为 UTC 的 RFC 3339 毫秒格式（如 `2026-01-01T00:00:00.000Z`），由应用层 `util::now_iso()` 写入；表默认值用 SQLite 的 `strftime('%Y-%m-%dT%H:%M:%fZ','now')`。
+连接池最多 12 个连接，超时 15 秒。时间戳使用 UTC RFC 3339 毫秒文本。库存更新为零自动清除入库标记，后续补货恢复。
 
 ## 2. 表结构与关系
 
@@ -545,4 +536,4 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 
 - 只有 `/data`（`BOM_DATA_DIR`）下的内容是持久数据；`/app` 是只读的二进制与前端资源，镜像升级会整体替换。
 - 导入暂存（`staging/*.json`）是可丢弃的中间数据，TTL 过期后自动清理（清理发生在每次上传解析与预览请求时），备份时包含它不影响恢复。
-- SQLite WAL 模式下，正在运行的数据库由 `bomcenter.db` + `-wal` + `-shm` 三者构成一致状态。**备份请先停容器**，或一次性同时复制三个文件；恢复时整目录还原。具体命令见 README 的「数据卷与持久化」一节。
+- PostgreSQL 备份使用 pg_dump，恢复使用 pg_restore。

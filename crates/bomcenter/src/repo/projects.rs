@@ -9,7 +9,7 @@ use crate::error::AppError;
 use crate::repo::is_unique_violation;
 use crate::util::now_iso;
 use serde_json::json;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use std::collections::HashMap;
 
 /// 工程汇总行（含 BOM 聚合统计）。
@@ -66,10 +66,10 @@ const PROJECT_SUMMARY_SELECT: &str = "SELECT pr.id, pr.name, pr.description, pr.
      (SELECT COUNT(DISTINCT bi_p.part_id) FROM bom_items bi_p \
       JOIN parts p_p ON p_p.id = bi_p.part_id \
       WHERE bi_p.project_id = pr.id AND p_p.in_library = 0) AS pending_part_count, \
-     CASE WHEN pr.board_model IS NOT NULL AND pr.board_model <> '' THEN 1 ELSE 0 END AS has_board_model, \
+     CASE WHEN pr.board_model IS NOT NULL AND pr.board_model <> '' THEN 1 ELSE 0 END::bigint AS has_board_model, \
      COUNT(bi.id) AS line_count, \
      COUNT(DISTINCT bi.part_id) AS part_count, \
-     COALESCE(SUM(bi.qty), 0) AS total_qty, \
+     COALESCE(SUM(bi.qty)::bigint, 0) AS total_qty, \
      COUNT(DISTINCT p.category_id) AS category_count \
      FROM projects pr \
      LEFT JOIN bom_items bi ON bi.project_id = pr.id \
@@ -77,7 +77,7 @@ const PROJECT_SUMMARY_SELECT: &str = "SELECT pr.id, pr.name, pr.description, pr.
 
 /// 列出全部工程汇总，按 updated_at desc, id desc。
 pub async fn list_projects(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
 ) -> Result<Vec<ProjectSummary>, AppError> {
     let sql = format!(
         "{PROJECT_SUMMARY_SELECT} GROUP BY pr.id ORDER BY pr.updated_at DESC, pr.id DESC"
@@ -90,10 +90,10 @@ pub async fn list_projects(
 
 /// 读取单个工程汇总；不存在返回 None。
 pub async fn get_project_summary(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: i64,
 ) -> Result<Option<ProjectSummary>, AppError> {
-    let sql = format!("{PROJECT_SUMMARY_SELECT} WHERE pr.id = ? GROUP BY pr.id");
+    let sql = format!("{PROJECT_SUMMARY_SELECT} WHERE pr.id = $1 GROUP BY pr.id");
     let row: Option<ProjectSummaryRow> = sqlx::query_as(&sql)
         .bind(id)
         .fetch_optional(&mut *conn)
@@ -108,7 +108,7 @@ pub async fn get_project_summary(
 ///
 /// - 未扣减工程按全局可用量是否为负判定。
 async fn fill_shortage_counts(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     projects: &mut [ProjectSummary],
 ) -> Result<(), AppError> {
     if projects.is_empty() {
@@ -116,7 +116,7 @@ async fn fill_shortage_counts(
     }
     let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
         "SELECT pr.id AS project_id, p.stock_qty AS stock_qty, \
-         (SELECT COALESCE(SUM(bi2.qty), 0) FROM bom_items bi2 \
+         (SELECT COALESCE(SUM(bi2.qty)::bigint, 0) FROM bom_items bi2 \
           JOIN projects pr2 ON pr2.id = bi2.project_id \
           WHERE bi2.part_id = p.id AND pr2.status = 'active' AND pr2.stock_consumed = 0) AS reserved_qty \
          FROM projects pr \
@@ -154,9 +154,9 @@ pub fn normalize_project_status(raw: Option<&str>) -> Result<&'static str, AppEr
 }
 
 /// 已装配扣减库存的工程禁止修改 BOM（返回 409 `PROJECT_CONSUMED`）。
-pub async fn ensure_not_consumed(conn: &mut SqliteConnection, id: i64) -> Result<(), AppError> {
+pub async fn ensure_not_consumed(conn: &mut PgConnection, id: i64) -> Result<(), AppError> {
     let row: Option<(i64, String)> =
-        sqlx::query_as("SELECT stock_consumed, name FROM projects WHERE id = ?")
+        sqlx::query_as("SELECT stock_consumed, name FROM projects WHERE id = $1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *conn)
             .await?;
@@ -174,8 +174,8 @@ pub async fn ensure_not_consumed(conn: &mut SqliteConnection, id: i64) -> Result
 }
 
 /// 确保工程存在，否则 404 `PROJECT_NOT_FOUND`。
-pub async fn ensure_project_exists(conn: &mut SqliteConnection, id: i64) -> Result<(), AppError> {
-    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM projects WHERE id = ?")
+pub async fn ensure_project_exists(conn: &mut PgConnection, id: i64) -> Result<(), AppError> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM projects WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -189,8 +189,8 @@ pub async fn ensure_project_exists(conn: &mut SqliteConnection, id: i64) -> Resu
 }
 
 /// 刷新工程的 updated_at。
-pub async fn touch_project(conn: &mut SqliteConnection, id: i64) -> Result<(), AppError> {
-    sqlx::query("UPDATE projects SET updated_at = ? WHERE id = ?")
+pub async fn touch_project(conn: &mut PgConnection, id: i64) -> Result<(), AppError> {
+    sqlx::query("UPDATE projects SET updated_at = $1 WHERE id = $2")
         .bind(now_iso())
         .bind(id)
         .execute(&mut *conn)
@@ -200,20 +200,20 @@ pub async fn touch_project(conn: &mut SqliteConnection, id: i64) -> Result<(), A
 
 /// 按名称（NOCASE）查找工程 id；可排除某个 id（改名时用）。
 pub async fn find_project_by_name(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     name: &str,
     exclude_id: Option<i64>,
 ) -> Result<Option<i64>, AppError> {
     let id: Option<i64> = match exclude_id {
         Some(ex) => {
-            sqlx::query_scalar("SELECT id FROM projects WHERE name = ? COLLATE NOCASE AND id <> ?")
+            sqlx::query_scalar("SELECT id FROM projects WHERE lower(name) = lower($1) AND id <> $2")
                 .bind(name)
                 .bind(ex)
                 .fetch_optional(&mut *conn)
                 .await?
         }
         None => {
-            sqlx::query_scalar("SELECT id FROM projects WHERE name = ? COLLATE NOCASE")
+            sqlx::query_scalar("SELECT id FROM projects WHERE lower(name) = lower($1)")
                 .bind(name)
                 .fetch_optional(&mut *conn)
                 .await?
@@ -247,7 +247,7 @@ fn project_name_exists_error(name: &str, existing_id: i64) -> AppError {
 
 /// 新建工程（source_type='manual'）。
 pub async fn create_project(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: &ProjectCreate,
 ) -> Result<ProjectSummary, AppError> {
     let name = validate_project_name(&input.name)?;
@@ -263,26 +263,28 @@ pub async fn create_project(
         return Err(project_name_exists_error(&name, existing));
     }
     let now = now_iso();
-    let res = sqlx::query(
+    let res = sqlx::query_scalar::<_, i64>(
         "INSERT INTO projects (name, description, source_type, source_file, status, created_at, updated_at) \
-         VALUES (?, ?, 'manual', '', ?, ?, ?)",
+         VALUES ($1, $2, 'manual', '', $3, $4, $5) RETURNING id",
     )
     .bind(&name)
     .bind(&description)
     .bind(status)
     .bind(&now)
     .bind(&now)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await;
     let res = match res {
         Ok(r) => r,
         Err(err) if is_unique_violation(&err) => {
+            tx.rollback().await?;
+            let mut tx = pool.acquire().await?;
             let existing = find_project_by_name(&mut tx, &name, None).await?.unwrap_or(0);
             return Err(project_name_exists_error(&name, existing));
         }
         Err(err) => return Err(AppError::from(err)),
     };
-    let id = res.last_insert_rowid();
+    let id = res;
     tx.commit().await?;
     let mut conn = pool.acquire().await?;
     get_project_summary(&mut conn, id)
@@ -292,13 +294,13 @@ pub async fn create_project(
 
 /// 修改工程名称 / 描述，更新 updated_at。
 pub async fn update_project(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: i64,
     input: &ProjectPatch,
 ) -> Result<ProjectSummary, AppError> {
     let mut tx = pool.begin().await?;
     let existing: Option<(String, String)> =
-        sqlx::query_as("SELECT name, description FROM projects WHERE id = ?")
+        sqlx::query_as("SELECT name, description FROM projects WHERE id = $1")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -326,7 +328,7 @@ pub async fn update_project(
     normalize_project_status(input.status.as_deref())?;
     let now = now_iso();
     let res = sqlx::query(
-        "UPDATE projects SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET name = $1, description = $2, updated_at = $3 WHERE id = $4",
     )
     .bind(&name)
     .bind(&description)
@@ -336,6 +338,8 @@ pub async fn update_project(
     .await;
     if let Err(err) = res {
         if is_unique_violation(&err) {
+            tx.rollback().await?;
+            let mut tx = pool.acquire().await?;
             let other = find_project_by_name(&mut tx, &name, Some(id)).await?.unwrap_or(0);
             return Err(project_name_exists_error(&name, other));
         }
@@ -349,9 +353,9 @@ pub async fn update_project(
 }
 
 /// 删除工程：级联删除 bom_items，不删除物料。不存在返回 404。
-pub async fn delete_project(pool: &SqlitePool, id: i64) -> Result<(), AppError> {
+pub async fn delete_project(pool: &PgPool, id: i64) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM projects WHERE id = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM projects WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -361,11 +365,11 @@ pub async fn delete_project(pool: &SqlitePool, id: i64) -> Result<(), AppError> 
             format!("工程不存在：{id}"),
         ));
     }
-    sqlx::query("DELETE FROM bom_items WHERE project_id = ?")
+    sqlx::query("DELETE FROM bom_items WHERE project_id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM projects WHERE id = ?")
+    sqlx::query("DELETE FROM projects WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -403,7 +407,7 @@ fn designator_sort_key(designators: &str) -> &str {
 /// 排序：category.sort_order ASC、category.name ASC、位号自然排序（先比首个位号再比整串），
 /// 最后以 item id 兜底保证稳定。导出 CSV 与 GET /api/projects/{id} 共用此结果。
 pub async fn load_project_detail(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
 ) -> Result<ProjectDetail, AppError> {
     let project = get_project_summary(conn, project_id).await?.ok_or_else(|| {
@@ -417,7 +421,7 @@ pub async fn load_project_detail(
          FROM bom_items bi \
          JOIN parts p ON p.id = bi.part_id \
          JOIN categories c ON c.id = p.category_id \
-         WHERE bi.project_id = ? ORDER BY bi.id ASC",
+         WHERE bi.project_id = $1 ORDER BY bi.id ASC",
     )
     .bind(project_id)
     .fetch_all(&mut *conn)
@@ -480,14 +484,15 @@ pub async fn load_project_detail(
 /// - 已入库物料计入 `skipped`（不改变库存）；
 /// - 每个新入库物料写一条 `set` 类型库存流水（关联本工程）。
 pub async fn add_parts_to_library(
-    pool: &SqlitePool,
+    pool: &PgPool,
     project_id: i64,
     items: &[AddToLibraryItem],
+    restock: bool,
 ) -> Result<AddToLibraryResponse, AppError> {
     let mut tx = pool.begin().await?;
     ensure_project_exists(&mut tx, project_id).await?;
     let project_parts: Vec<i64> =
-        sqlx::query_scalar("SELECT DISTINCT part_id FROM bom_items WHERE project_id = ?")
+        sqlx::query_scalar("SELECT DISTINCT part_id FROM bom_items WHERE project_id = $1")
             .bind(project_id)
             .fetch_all(&mut *tx)
             .await?;
@@ -497,7 +502,9 @@ pub async fn add_parts_to_library(
     let mut requested_ids: Vec<i64> = Vec::new();
     let mut added = 0i64;
     let mut skipped = 0i64;
-    for item in items {
+    let mut ordered = items.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|item| item.part_id);
+    for item in ordered {
         if !(1..=crate::repo::stock::MAX_STOCK_QTY).contains(&item.qty) {
             return Err(AppError::bad_request(
                 "INVALID_QTY",
@@ -517,7 +524,7 @@ pub async fn add_parts_to_library(
             continue;
         }
         requested_ids.push(item.part_id);
-        if stock_library_part(&mut tx, &batch_id, Some(project_id), item.part_id, item.qty).await? {
+        if stock_library_part(&mut tx, &batch_id, Some(project_id), item.part_id, item.qty, restock).await? {
             added += 1;
         } else {
             skipped += 1;
@@ -534,42 +541,44 @@ pub async fn add_parts_to_library(
     })
 }
 
-/// 仅首次入库时登记实物，重复导入不修改库存。
+/// 默认跳过已入库物料。用户确认补货时按增量写流水，不覆盖原库存。
 pub(crate) async fn stock_library_part(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     batch_id: &str,
     project_id: Option<i64>,
     part_id: i64,
     qty: i64,
+    restock: bool,
 ) -> Result<bool, AppError> {
     let old: Option<i64> = sqlx::query_scalar(
-        "SELECT stock_qty FROM parts WHERE id = ? AND in_library = 0",
+        "SELECT stock_qty FROM parts WHERE id = $1 AND (in_library = 0 OR $2) FOR UPDATE",
     )
     .bind(part_id)
+    .bind(restock)
     .fetch_optional(&mut *conn)
     .await?;
     let Some(old) = old else { return Ok(false) };
-    if !(0..=crate::repo::stock::MAX_STOCK_QTY).contains(&qty) {
+    let next = old.saturating_add(qty);
+    if qty <= 0 || next > crate::repo::stock::MAX_STOCK_QTY {
         return Err(AppError::bad_request("INVALID_QTY", "合并后的入库数量超出允许范围"));
     }
-    sqlx::query("UPDATE parts SET in_library = 1, stock_qty = ?, updated_at = ? WHERE id = ?")
-        .bind(qty)
+    sqlx::query("UPDATE parts SET in_library = 1, stock_qty = $1, updated_at = $2 WHERE id = $3")
+        .bind(next)
         .bind(now_iso())
         .bind(part_id)
         .execute(&mut *conn)
         .await?;
-    if qty != old {
-        crate::repo::stock::write_movement(
-            conn, batch_id, part_id, project_id, qty - old, "set", "添加到物料库",
-        ).await?;
-    }
+    crate::repo::stock::write_movement(
+        conn, batch_id, part_id, project_id, qty,
+        if old == 0 { "set" } else { "adjust" }, "BOM 入库",
+    ).await?;
     Ok(true)
 }
 
 /// 读取工程的 PCB 3D 模型 JSON；无模型/工程不存在分别返回 404。
-pub async fn load_board_model(pool: &SqlitePool, project_id: i64) -> Result<String, AppError> {
+pub async fn load_board_model(pool: &PgPool, project_id: i64) -> Result<String, AppError> {
     let row: Option<Option<String>> =
-        sqlx::query_scalar("SELECT board_model FROM projects WHERE id = ?")
+        sqlx::query_scalar("SELECT board_model FROM projects WHERE id = $1")
             .bind(project_id)
             .fetch_optional(pool)
             .await?;

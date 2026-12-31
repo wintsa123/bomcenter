@@ -137,6 +137,10 @@ impl BoardBuilder {
 
     /// 解析板框并生成标准化模型；没有任何可用几何时返回 None。
     pub fn build(self) -> Option<BoardModel> {
+        self.build_with_origin(false).map(|(model,_)| model)
+    }
+
+    pub fn build_with_origin(self, y_up: bool) -> Option<(BoardModel, Point)> {
         let outline = self.resolve_outline()?;
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
@@ -157,9 +161,10 @@ impl BoardBuilder {
             // 明显不是正常板框（单位换算错误等），不生成 3D 模型
             return None;
         }
+        let normalize_y = |y| round3(if y_up {y - min_y} else {max_y - y});
         let mut normalized_outline: Vec<[f64; 2]> = Vec::with_capacity(outline.len());
         for p in outline {
-            let q = [round3(p[0] - min_x), round3(max_y - p[1])];
+            let q = [round3(p[0] - min_x), normalize_y(p[1])];
             if normalized_outline
                 .last()
                 .map(|last| (last[0] - q[0]).abs() < 1e-6 && (last[1] - q[1]).abs() < 1e-6)
@@ -200,8 +205,8 @@ impl BoardBuilder {
             components.push(BoardComponent {
                 designator: c.designator.trim().to_string(),
                 x: round3(c.x - min_x),
-                y: round3(max_y - c.y),
-                rotation: round3(-c.rotation),
+                y: normalize_y(c.y),
+                rotation: round3(if y_up {c.rotation} else {-c.rotation}),
                 side: if c.side.eq_ignore_ascii_case("bottom") {
                     "bottom".to_string()
                 } else {
@@ -219,7 +224,7 @@ impl BoardBuilder {
         }
         components.sort_by(|a, b| a.designator.cmp(&b.designator));
 
-        Some(BoardModel {
+        Some((BoardModel {
             unit: "mm".to_string(),
             board: Board {
                 outline: normalized_outline,
@@ -228,7 +233,7 @@ impl BoardBuilder {
                 height: round3(height),
             },
             components,
-        })
+        },[min_x,min_y]))
     }
 
     /// 解析板框：优先显式多边形 → 线段首尾相连闭合成环（取面积最大者）→ 线段包围盒
@@ -466,7 +471,14 @@ pub fn package_size(package: &str, value: &str, description: &str) -> (f64, f64,
     (2.5, 2.0, 1.2)
 }
 
-/// 把角度转换为弧度（供解析器需要时使用）。
+/// 保留首板的原始字段，兼容已保存的单板模型。
+pub fn combine_boards(mut boards: Vec<Value>) -> Option<Value> {
+    if boards.is_empty() {return None;}
+    let mut first = boards.remove(0);
+    if !boards.is_empty() {first["other_boards"] = Value::Array(boards);}
+    Some(first)
+}
+
 pub fn deg_to_rad(deg: f64) -> f64 {
     deg * PI / 180.0
 }

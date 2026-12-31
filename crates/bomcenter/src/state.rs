@@ -1,18 +1,18 @@
 use crate::config::Config;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: Arc<Config>,
-    pub db: SqlitePool,
+    pub db: PgPool,
     /// 出站 HTTP 客户端（物料图片抓取等）；设置了总超时与 UA。
     pub http: reqwest::Client,
 }
 
 impl AppState {
-    pub fn new(cfg: Config, db: SqlitePool) -> Self {
+    pub fn new(cfg: Config, db: PgPool) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(8))

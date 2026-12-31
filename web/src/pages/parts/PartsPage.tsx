@@ -473,7 +473,7 @@ export default function PartsPage() {
         </div>
         <Space wrap>
           <Dropdown trigger={['click']} menu={{
-            items: [{ key: 'bom', label: 'BOM 清单' }, { key: 'project', label: '已有工程' }],
+            items: [{ key: 'bom', label: 'BOM 清单或工程文件' }, { key: 'project', label: '已有工程' }],
             onClick: ({ key }) => setSource(key),
           }}>
             <Button icon={<CloudUploadOutlined />}>导入 BOM / 工程</Button>

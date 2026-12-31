@@ -1,4 +1,4 @@
-//! 导入提交：在单个 SQLite 事务内完成工程创建/覆盖/合并、分类与属性定义、
+//! 导入提交：在单个 PostgreSQL 事务内完成工程创建/覆盖/合并、分类与属性定义、
 //! 物料 find_or_create 与 BOM 行合并。
 //!
 //! 约定：
@@ -18,7 +18,7 @@ use crate::import::table::{self, analyze_table, merge_notes};
 use crate::import::warning;
 use crate::state::AppState;
 use crate::util::now_iso;
-use sqlx::{Sqlite, SqliteConnection, Transaction};
+use sqlx::{Postgres, PgConnection, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const MAX_COMMIT_WARNINGS_PER_CODE: usize = 20;
@@ -123,10 +123,10 @@ fn prepare_row(row: &PreviewRow) -> Result<PreviewRow, AppError> {
 }
 
 async fn ensure_category(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     name: &str,
 ) -> Result<i64, AppError> {
-    if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM categories WHERE name = ?")
+    if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM categories WHERE name = $1")
         .bind(name)
         .fetch_optional(&mut **tx)
         .await?
@@ -134,16 +134,16 @@ async fn ensure_category(
         return Ok(id);
     }
     let sort_order = category::sort_index(name);
-    let result = sqlx::query("INSERT INTO categories (name, sort_order) VALUES (?, ?)")
+    let result = sqlx::query_scalar::<_, i64>("INSERT INTO categories (name, sort_order) VALUES ($1, $2) RETURNING id")
         .bind(name)
         .bind(sort_order)
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await?;
-    Ok(result.last_insert_rowid())
+    Ok(result)
 }
 
 async fn ensure_attribute_def(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     key: &str,
     label: &str,
     data_type: &str,
@@ -153,7 +153,7 @@ async fn ensure_attribute_def(
     if let Some((id, existing_label, existing_type, existing_unit)) = sqlx::query_as::<
         _,
         (i64, String, String, String),
-    >("SELECT id, label, data_type, unit FROM attribute_defs WHERE key = ?")
+    >("SELECT id, label, data_type, unit FROM attribute_defs WHERE key = $1")
     .bind(key)
     .fetch_optional(&mut **tx)
     .await?
@@ -165,18 +165,18 @@ async fn ensure_attribute_def(
             unit: existing_unit,
         });
     }
-    let result = sqlx::query(
-        "INSERT INTO attribute_defs (key, label, data_type, unit, sort_order, filterable) VALUES (?, ?, ?, ?, ?, 1)",
+    let result = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO attribute_defs (key, label, data_type, unit, sort_order, filterable) VALUES ($1, $2, $3, $4, $5, TRUE) RETURNING id",
     )
     .bind(key)
     .bind(label)
     .bind(data_type)
     .bind(unit)
     .bind(sort_order)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
     Ok(AttrDefRow {
-        id: result.last_insert_rowid(),
+        id: result,
         label: label.to_string(),
         data_type: data_type.to_string(),
         unit: unit.to_string(),
@@ -186,7 +186,7 @@ async fn ensure_attribute_def(
 /// 把行的属性（显示标签 → 值）转换为属性定义与值：过滤空值/`-`/`N/A`，
 /// 同 key 只保留第一个非空值；未知属性按样本值推断 data_type/unit 并自动注册。
 async fn prepare_attrs(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     attributes: &BTreeMap<String, String>,
 ) -> Result<Vec<RowAttr>, AppError> {
     let mut out: Vec<RowAttr> = Vec::new();
@@ -229,13 +229,13 @@ async fn prepare_attrs(
 // ---------------------------------------------------------------------------
 
 async fn apply_attrs_to_existing(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     part_id: i64,
     attrs: &[RowAttr],
     warnings: &mut CommitWarnings,
 ) -> Result<(), AppError> {
     let existing: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT attribute_id, value_text FROM part_attributes WHERE part_id = ?",
+        "SELECT attribute_id, value_text FROM part_attributes WHERE part_id = $1",
     )
     .bind(part_id)
     .fetch_all(&mut **tx)
@@ -255,7 +255,7 @@ async fn apply_attrs_to_existing(
             continue;
         }
         sqlx::query(
-            "INSERT INTO part_attributes (part_id, attribute_id, value_text, value_num) VALUES (?, ?, ?, ?)",
+            "INSERT INTO part_attributes (part_id, attribute_id, value_text, value_num) VALUES ($1, $2, $3, $4)",
         )
         .bind(part_id)
         .bind(attr.def.id)
@@ -268,7 +268,7 @@ async fn apply_attrs_to_existing(
 }
 
 async fn find_or_create_part(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     row: &PreviewRow,
     category_id: i64,
     attrs: &[RowAttr],
@@ -284,7 +284,7 @@ async fn find_or_create_part(
         category_id,
     );
     let mut existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
-        "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE dedupe_key = ?",
+        "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE dedupe_key = $1",
     )
     .bind(&dedupe_key)
     .fetch_optional(&mut **tx)
@@ -294,7 +294,7 @@ async fn find_or_create_part(
     if existing.is_none() {
         if let Some(matched_id) = find_fallback_match(&mut **tx, row).await? {
             existing = sqlx::query_as::<_, (i64, String, String, String, String, String, String, String, String)>(
-                "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE id = ?",
+                "SELECT id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url FROM parts WHERE id = $1",
             )
             .bind(matched_id)
             .fetch_optional(&mut **tx)
@@ -327,7 +327,7 @@ async fn find_or_create_part(
         if changed {
             let now = now_iso();
             sqlx::query(
-                "UPDATE parts SET value = ?, package = ?, mpn = ?, manufacturer = ?, supplier = ?, supplier_part = ?, description = ?, datasheet_url = ?, updated_at = ? WHERE id = ?",
+                "UPDATE parts SET value = $1, package = $2, mpn = $3, manufacturer = $4, supplier = $5, supplier_part = $6, description = $7, datasheet_url = $8, updated_at = $9 WHERE id = $10",
             )
             .bind(&current[0])
             .bind(&current[1])
@@ -350,8 +350,8 @@ async fn find_or_create_part(
     }
 
     let now = now_iso();
-    let result = sqlx::query(
-        "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url, created_at, updated_at, in_library) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+    let result = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, supplier, supplier_part, description, datasheet_url, created_at, updated_at, in_library) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0) RETURNING id",
     )
     .bind(&dedupe_key)
     .bind(category_id)
@@ -365,13 +365,13 @@ async fn find_or_create_part(
     .bind(&row.datasheet_url)
     .bind(&now)
     .bind(&now)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
-    let part_id = result.last_insert_rowid();
+    let part_id = result;
     counters.parts_created += 1;
     for attr in attrs {
         sqlx::query(
-            "INSERT INTO part_attributes (part_id, attribute_id, value_text, value_num) VALUES (?, ?, ?, ?)",
+            "INSERT INTO part_attributes (part_id, attribute_id, value_text, value_num) VALUES ($1, $2, $3, $4)",
         )
         .bind(part_id)
         .bind(attr.def.id)
@@ -389,11 +389,11 @@ async fn find_or_create_part(
 /// 3. 数值 + 封装 + 厂家
 /// 4. 数值 + 封装
 async fn find_fallback_match(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     row: &PreviewRow,
 ) -> Result<Option<i64>, AppError> {
     async fn first_id(
-        conn: &mut SqliteConnection,
+        conn: &mut PgConnection,
         sql: &str,
         binds: &[&str],
     ) -> Result<Option<i64>, AppError> {
@@ -407,7 +407,7 @@ async fn find_fallback_match(
     if !supplier_part.is_empty() {
         let found = first_id(
             conn,
-            "SELECT id FROM parts WHERE supplier_part <> '' AND lower(trim(supplier_part)) = lower(?) ORDER BY in_library DESC, id ASC LIMIT 1",
+            "SELECT id FROM parts WHERE supplier_part <> '' AND lower(trim(supplier_part)) = lower($1) ORDER BY in_library DESC, id ASC LIMIT 1",
             &[supplier_part],
         )
         .await?;
@@ -420,7 +420,7 @@ async fn find_fallback_match(
     if !mpn.is_empty() && !package.is_empty() {
         let found = first_id(
             conn,
-            "SELECT id FROM parts WHERE lower(trim(mpn)) = lower(?) AND lower(trim(package)) = lower(?) ORDER BY in_library DESC, id ASC LIMIT 1",
+            "SELECT id FROM parts WHERE lower(trim(mpn)) = lower($1) AND lower(trim(package)) = lower($2) ORDER BY in_library DESC, id ASC LIMIT 1",
             &[mpn, package],
         )
         .await?;
@@ -434,7 +434,7 @@ async fn find_fallback_match(
         if !manufacturer.is_empty() {
             let found = first_id(
                 conn,
-                "SELECT id FROM parts WHERE lower(trim(value)) = lower(?) AND lower(trim(package)) = lower(?) AND lower(trim(manufacturer)) = lower(?) ORDER BY in_library DESC, id ASC LIMIT 1",
+                "SELECT id FROM parts WHERE lower(trim(value)) = lower($1) AND lower(trim(package)) = lower($2) AND lower(trim(manufacturer)) = lower($3) ORDER BY in_library DESC, id ASC LIMIT 1",
                 &[value, package, manufacturer],
             )
             .await?;
@@ -444,7 +444,7 @@ async fn find_fallback_match(
         }
         let found = first_id(
             conn,
-            "SELECT id FROM parts WHERE lower(trim(value)) = lower(?) AND lower(trim(package)) = lower(?) AND in_library = 1 ORDER BY stock_qty DESC, id ASC LIMIT 1",
+            "SELECT id FROM parts WHERE lower(trim(value)) = lower($1) AND lower(trim(package)) = lower($2) AND in_library = 1 ORDER BY stock_qty DESC, id ASC LIMIT 1",
             &[value, package],
         )
         .await?;
@@ -476,10 +476,10 @@ fn require_target_project(target_project_id: Option<i64>, mode: &ImportMode) -> 
 }
 
 async fn load_project(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: i64,
 ) -> Result<(i64, String), AppError> {
-    sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM projects WHERE id = ?")
+    sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM projects WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut **tx)
         .await?
@@ -490,7 +490,7 @@ async fn load_project(
 
 /// 处理工程创建/覆盖/合并，返回 (project_id, project_name, lines_removed)。
 async fn setup_project(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     req: &ImportCommitRequest,
     source_type: &str,
     source_file: &str,
@@ -503,9 +503,9 @@ async fn setup_project(
             if name.is_empty() || name.chars().count() > staging::MAX_PROJECT_NAME_LEN {
                 return Err(invalid_project_name());
             }
-            // projects.name 列带 COLLATE NOCASE，按列排序规则做不区分大小写的同名检查。
+            // 工程名按小写唯一索引去重。
             if let Some(existing_id) =
-                sqlx::query_scalar::<_, i64>("SELECT id FROM projects WHERE name = ?")
+                sqlx::query_scalar::<_, i64>("SELECT id FROM projects WHERE lower(name) = lower($1)")
                     .bind(name)
                     .fetch_optional(&mut **tx)
                     .await?
@@ -516,8 +516,8 @@ async fn setup_project(
                 )
                 .with_details(serde_json::json!({ "existing_project_id": existing_id })));
             }
-            let result = sqlx::query(
-                "INSERT INTO projects (name, description, source_type, source_file, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            let result = sqlx::query_scalar::<_, i64>(
+                "INSERT INTO projects (name, description, source_type, source_file, status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
             )
             .bind(name)
             .bind(description)
@@ -526,21 +526,21 @@ async fn setup_project(
             .bind("active")
             .bind(&now)
             .bind(&now)
-            .execute(&mut **tx)
+            .fetch_one(&mut **tx)
             .await?;
-            Ok((result.last_insert_rowid(), name.to_string(), 0))
+            Ok((result, name.to_string(), 0))
         }
         ImportMode::Replace => {
             let target = require_target_project(req.target_project_id, &req.mode)?;
             let (id, name) = load_project(tx, target).await?;
             crate::repo::projects::ensure_not_consumed(&mut **tx, id).await?;
-            let removed = sqlx::query("DELETE FROM bom_items WHERE project_id = ?")
+            let removed = sqlx::query("DELETE FROM bom_items WHERE project_id = $1")
                 .bind(id)
                 .execute(&mut **tx)
                 .await?
                 .rows_affected() as i64;
             sqlx::query(
-                "UPDATE projects SET source_type = ?, source_file = ?, description = CASE WHEN ? <> '' THEN ? ELSE description END, updated_at = ? WHERE id = ?",
+                "UPDATE projects SET source_type = $1, source_file = $2, description = CASE WHEN $3 <> '' THEN $4 ELSE description END, updated_at = $5 WHERE id = $6",
             )
             .bind(source_type)
             .bind(source_file)
@@ -557,7 +557,7 @@ async fn setup_project(
             let (id, name) = load_project(tx, target).await?;
             crate::repo::projects::ensure_not_consumed(&mut **tx, id).await?;
             sqlx::query(
-                "UPDATE projects SET source_type = ?, source_file = ?, description = CASE WHEN ? <> '' THEN ? ELSE description END, updated_at = ? WHERE id = ?",
+                "UPDATE projects SET source_type = $1, source_file = $2, description = CASE WHEN $3 <> '' THEN $4 ELSE description END, updated_at = $5 WHERE id = $6",
             )
             .bind(source_type)
             .bind(source_file)
@@ -577,14 +577,14 @@ async fn setup_project(
 // ---------------------------------------------------------------------------
 
 async fn insert_bom_item(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     project_id: i64,
     line: &MergedLine,
 ) -> Result<i64, AppError> {
     let now = now_iso();
     let designators = line.designators.join(",");
-    let result = sqlx::query(
-        "INSERT INTO bom_items (project_id, part_id, designators, qty, note, assembly, confirm_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    let result = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO bom_items (project_id, part_id, designators, qty, note, assembly, confirm_status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(project_id)
     .bind(line.part_id)
@@ -595,15 +595,15 @@ async fn insert_bom_item(
     .bind(&line.confirm_status)
     .bind(&now)
     .bind(&now)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
-    Ok(result.last_insert_rowid())
+    Ok(result)
 }
 
 /// 把内存中合并后的导入行写入项目 BOM：创建/覆盖直接插入；合并模式命中已有同 part
 /// 行时更新（位号并集、数量相加、备注去重拼接、空字段补齐）。
 async fn write_bom_lines(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     project_id: i64,
     lines: &[MergedLine],
     input_rows: usize,
@@ -622,7 +622,7 @@ async fn write_bom_lines(
         ImportMode::Merge => {
             for line in lines {
                 let existing = sqlx::query_as::<_, (i64, String, i64, String, String, String)>(
-                    "SELECT id, designators, qty, note, assembly, confirm_status FROM bom_items WHERE project_id = ? AND part_id = ? ORDER BY id LIMIT 1",
+                    "SELECT id, designators, qty, note, assembly, confirm_status FROM bom_items WHERE project_id = $1 AND part_id = $2 ORDER BY id LIMIT 1",
                 )
                 .bind(project_id)
                 .bind(line.part_id)
@@ -670,7 +670,7 @@ async fn write_bom_lines(
                     }
                     let now = now_iso();
                     sqlx::query(
-                        "UPDATE bom_items SET designators = ?, qty = ?, note = ?, assembly = ?, confirm_status = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE bom_items SET designators = $1, qty = $2, note = $3, assembly = $4, confirm_status = $5, updated_at = $6 WHERE id = $7",
                     )
                     .bind(&new_designators)
                     .bind(new_qty)
@@ -703,42 +703,9 @@ pub async fn commit_import(
 ) -> Result<ImportCommitResponse, AppError> {
     let cfg = &state.cfg;
     staging::cleanup_staging(cfg);
-    let staged = staging::load_staged(cfg, &req.token)?;
+    let staged = staging::load_staged(cfg, &req.preview.token)?;
 
-    // 生成待导入行与预览阶段提示。
-    let (input_rows, preview_warnings) = match staged.kind.as_str() {
-        KIND_TABLE => {
-            let table = staged
-                .table
-                .as_ref()
-                .ok_or_else(|| AppError::internal("staging table missing", "暂存数据缺少表格内容"))?;
-            let analyzed = analyze_table(
-                table,
-                req.sheet.as_deref(),
-                req.header_row,
-                req.mapping.as_ref(),
-                req.attribute_columns.as_deref(),
-            )?;
-            (analyzed.rows, analyzed.warnings)
-        }
-        KIND_JLC => (
-            staged.jlc_items.clone().unwrap_or_default(),
-            staged.jlc_warnings.clone(),
-        ),
-        other => {
-            return Err(AppError::internal(
-                "staging kind unknown",
-                format!("未知的暂存数据类型：{other}"),
-            ));
-        }
-    };
-    if input_rows.is_empty() {
-        return Err(AppError::bad_request(
-            "NO_VALID_ROWS",
-            "没有可导入的有效数据行，请检查表头/映射或文件内容",
-        ));
-    }
-
+    let (input_rows, preview_warnings) = import_rows(&staged, &req.preview)?;
     let source_type = staged.detected_format.clone();
     let source_file = staged.original_name.clone();
     let input_count = input_rows.len();
@@ -770,7 +737,7 @@ pub async fn commit_import(
     let board_model_json: Option<String> = staged.board_model.as_ref().map(|v| v.to_string());
     match req.mode {
         ImportMode::Create | ImportMode::Replace => {
-            sqlx::query("UPDATE projects SET board_model = ? WHERE id = ?")
+            sqlx::query("UPDATE projects SET board_model = $1 WHERE id = $2")
                 .bind(&board_model_json)
                 .bind(project_id)
                 .execute(&mut *tx)
@@ -778,7 +745,7 @@ pub async fn commit_import(
         }
         ImportMode::Merge => {
             if let Some(json) = &board_model_json {
-                sqlx::query("UPDATE projects SET board_model = ? WHERE id = ?")
+                sqlx::query("UPDATE projects SET board_model = $1 WHERE id = $2")
                     .bind(json)
                     .bind(project_id)
                     .execute(&mut *tx)
@@ -788,15 +755,13 @@ pub async fn commit_import(
     }
 
     // 工程图片资产：replace 先清空旧资产；create 写入；merge 同 doc_uuid 替换、否则追加。
-    let assets_saved: i64 = if staged.assets.is_empty() {
-        0
-    } else {
-        if matches!(req.mode, ImportMode::Replace) {
-            crate::repo::assets::delete_assets_for_project(&mut tx, project_id).await?;
-        }
+    if matches!(req.mode, ImportMode::Replace) {
+        crate::repo::assets::delete_assets_for_project(&mut tx, project_id).await?;
+    }
+    let assets_saved: i64 = {
         let mut saved: i64 = 0;
         for meta in &staged.assets {
-            let Some(data) = staging::load_asset_blob(cfg, &req.token, &meta.key) else {
+            let Some(data) = staging::load_asset_blob(cfg, &req.preview.token, &meta.key) else {
                 continue;
             };
             let new_asset = crate::repo::assets::NewAsset {
@@ -837,7 +802,7 @@ pub async fn commit_import(
         .map_err(|e| AppError::internal("commit import transaction", e))?;
 
     // 只有提交成功后才删除暂存文件。
-    staging::remove_staged(cfg, &req.token);
+    staging::remove_staged(cfg, &req.preview.token);
 
     let mut warnings = preview_warnings;
     warnings.extend(commit_warnings.warnings);
@@ -860,7 +825,7 @@ pub async fn commit_import(
 }
 
 async fn merge_parts(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     input_rows: &[PreviewRow],
 ) -> Result<(Vec<MergedLine>, Counters, CommitWarnings), AppError> {
     let mut counters = Counters::default();
@@ -968,31 +933,89 @@ pub struct LibraryResult {
     warnings: Vec<ImportWarning>,
 }
 
-pub async fn import_library(
-    state: &AppState,
-    req: crate::api_types::PreviewJsonRequest,
-) -> Result<LibraryResult, AppError> {
-    let staged = staging::load_staged(&state.cfg, &req.token)?;
-    let table = staged.table.as_ref().filter(|_| staged.kind == KIND_TABLE)
-        .ok_or_else(|| AppError::bad_request("INVALID_TABLE", "请上传 BOM 表格"))?;
-    let analyzed = analyze_table(
-        table, req.sheet.as_deref(), req.header_row, req.mapping.as_ref(),
-        req.attribute_columns.as_deref(),
-    )?;
-    if analyzed.warnings.iter().any(|w| matches!(w.code.as_str(), "QTY_INVALID" | "QTY_MISSING")) {
-        return Err(AppError::bad_request("INVALID_QTY", "请修正清单中无效或缺失的数量后再入库"));
+fn import_rows(
+    staged: &staging::StagedData,
+    req: &crate::api_types::PreviewJsonRequest,
+) -> Result<(Vec<PreviewRow>, Vec<ImportWarning>), AppError> {
+    // 生成待导入行与预览阶段提示。
+    let (input_rows, preview_warnings) = match staged.kind.as_str() {
+        KIND_TABLE => {
+            let table = staged
+                .table
+                .as_ref()
+                .ok_or_else(|| AppError::internal("staging table missing", "暂存数据缺少表格内容"))?;
+            let analyzed = analyze_table(
+                table,
+                req.sheet.as_deref(),
+                req.header_row,
+                req.mapping.as_ref(),
+                req.attribute_columns.as_deref(),
+            )?;
+            (analyzed.rows, analyzed.warnings)
+        }
+        KIND_JLC => (
+            staged.jlc_items.clone().unwrap_or_default(),
+            staged.jlc_warnings.clone(),
+        ),
+        other => {
+            return Err(AppError::internal(
+                "staging kind unknown",
+                format!("未知的暂存数据类型：{other}"),
+            ));
+        }
+    };
+    if input_rows.is_empty() {
+        return Err(AppError::bad_request(
+            "NO_VALID_ROWS",
+            "没有可导入的有效数据行，请检查表头/映射或文件内容",
+        ));
     }
-    if analyzed.rows.is_empty() {
-        return Err(AppError::bad_request("NO_VALID_ROWS", "没有可入库的物料"));
+
+    Ok((input_rows, preview_warnings))
+}
+
+pub fn library_rows(
+    state: &AppState, req: &crate::api_types::PreviewJsonRequest,
+) -> Result<Vec<PreviewRow>, AppError> {
+    let staged = staging::load_staged(&state.cfg, &req.token)?;
+    Ok(import_rows(&staged, req)?.0)
+}
+
+#[derive(serde::Deserialize)]
+pub struct LibraryRequest {
+    #[serde(flatten)]
+    preview: crate::api_types::PreviewJsonRequest,
+    quantities: Option<Vec<i64>>,
+}
+
+pub async fn import_library(
+    state: &AppState, req: LibraryRequest,
+) -> Result<LibraryResult, AppError> {
+    let staged = staging::load_staged(&state.cfg, &req.preview.token)?;
+    let (mut rows, warnings) = import_rows(&staged, &req.preview)?;
+    let restock = req.quantities.is_some();
+    if let Some(quantities) = req.quantities {
+        if quantities.len() != rows.len() {
+            return Err(AppError::bad_request("INVALID_QTY", "入库数量必须与预览行一一对应"));
+        }
+        for (row, qty) in rows.iter_mut().zip(quantities) {
+            row.qty = qty;
+        }
+    } else if staged.kind != KIND_TABLE || warnings.iter().any(|w| matches!(w.code.as_str(), "QTY_INVALID" | "QTY_MISSING")) {
+        return Err(AppError::bad_request("INVALID_QTY", "请确认每种物料的实物数量"));
+    }
+    rows.retain(|row| row.qty != 0);
+    if rows.is_empty() {
+        return Err(AppError::bad_request("INVALID_QTY", "至少选择一种物料入库"));
     }
     let mut tx = state.db.begin().await?;
-    let (lines, _, warnings) = merge_parts(&mut tx, &analyzed.rows).await?;
+    let (lines, _, commit_warnings) = merge_parts(&mut tx, &rows).await?;
     let batch = uuid::Uuid::new_v4().to_string();
-    let mut result = LibraryResult { added: 0, skipped: 0, total_qty: 0, warnings: analyzed.warnings };
-    result.warnings.extend(warnings.warnings);
+    let mut result = LibraryResult { added: 0, skipped: 0, total_qty: 0, warnings };
+    result.warnings.extend(commit_warnings.warnings);
     for line in lines {
         if crate::repo::projects::stock_library_part(
-            &mut tx, &batch, None, line.part_id, line.qty,
+            &mut tx, &batch, None, line.part_id, line.qty, restock,
         ).await? {
             result.added += 1;
             result.total_qty += line.qty;
@@ -1001,6 +1024,6 @@ pub async fn import_library(
         }
     }
     tx.commit().await?;
-    staging::remove_staged(&state.cfg, &req.token);
+    staging::remove_staged(&state.cfg, &req.preview.token);
     Ok(result)
 }

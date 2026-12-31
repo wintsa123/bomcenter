@@ -352,7 +352,7 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 
 - 每个 `part_id` 必须在当前工程的 BOM 中，否则 `400 PART_NOT_IN_PROJECT`；`qty` 须在 `1..=1000000000`，否则 `400 INVALID_QTY`；工程不存在 → `404 PROJECT_NOT_FOUND`；物料不存在 → `404 PART_NOT_FOUND`。
 - 同一 `part_id` 重复出现时只按第一条处理。
-- 已入库（`in_library=true`）的物料计入 `skipped`，不改变其库存；未入库物料设为 `in_library=true`、`stock_qty=qty`，并写一条 `set` 库存流水（`note="添加到物料库"`、`project_id` 指向本工程）。
+- `restock: true` 时累加已有库存并记录流水。省略时为兼容旧客户端跳过已入库物料。
 - 响应：`{ "added": 2, "skipped": 0, "parts": [ Part, ... ] }`（`parts` 为请求中出现的物料最新数据）。
 - 前端按「套数」批量填充 `qty = BOM 用量 × 套数`，由客户端算好后调用本接口。
 
@@ -530,7 +530,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 
 ### `POST /api/import/library`
 
-仅接收已预览的 BOM 表格。传 `token` 及可选的 `sheet`、`header_row`、`mapping`、`attribute_columns`。相同物料的数量合并，已入库物料库存保持不变。首次入库登记数量并记录库存变动，不生成工程。返回 `{added, skipped, total_qty, warnings}`，数量仅统计本次新增库存。数量列非法或缺少数量且没有位号时拒绝整批写入。
+先向 `POST /api/import/library/rows` 提交预览参数（token 及表格映射等），取得完整 BOM 行。提交入库时在相同参数上增加 `quantities` 整数数组，顺序及长度与完整行列表一致，0 跳过。支持表格与工程文件，只累加库存并记录流水，不创建工程。旧表格客户端省略数量数组时只登记首次库存。返回 `{added, skipped, total_qty, warnings}`。
 
 ### `POST /api/import/commit`
 
@@ -562,7 +562,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 - 0.3.0：导入时新建的物料 `in_library=false`（不进物料库、不计入统计，需在工程页「BOM 导入物料库」）；命中已有物料（去重键精确匹配，或按立创料号 / MPN+封装 / 数值+封装+厂家 / 数值+封装 回退匹配）则复用（已入库的保持入库状态）。
 - 0.3.0：解析出的 PCB 3D 模型随工程保存（`create`/`replace` 覆盖，`merge` 仅本次带模型时更新）。
 - `create` 遇同名工程（不区分大小写）→ `409 PROJECT_NAME_EXISTS`，`details.existing_project_id`；失败不删除暂存，可用同一 token 改模式重试。
-- 提交在单个 SQLite 事务内完成；失败则回滚且保留暂存；成功后删除暂存文件。
+- 提交在单个 PostgreSQL 事务内完成；失败则回滚且保留暂存；成功后删除暂存文件。
 - 若待导入行数为 0 → `400 NO_VALID_ROWS`。
 - 单行数量非法 → `400 INVALID_QTY`。
 - `replace`/`merge` 目标工程已装配扣减库存 → `409 PROJECT_CONSUMED`（需先撤销扣减）。

@@ -34,3 +34,5 @@ README.md
 # 注意：不要忽略以下路径，否则镜像构建会失败或运行异常：
 #   Cargo.toml  Cargo.lock  VERSION  crates/  web/（含 package.json / package-lock.json /
 #   index.html / vite.config.ts / tsconfig.json / src/）
+
+**/.env*

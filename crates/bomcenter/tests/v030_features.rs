@@ -6,13 +6,13 @@
 //! - 物料图片接口（无图 404、上传、读取、清除）；
 //! - 物料库默认隐藏可用量 <= 0 的物料（stock=all / include_unavailable 放开）。
 //!
-//! 每个测试使用独立临时 SQLite 库与 `tower::ServiceExt::oneshot`，不占用端口。
+//! 每个测试使用独立临时 PostgreSQL 库与 `tower::ServiceExt::oneshot`，不占用端口。
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use bomcenter::build_app;
 use bomcenter::config::Config;
-use bomcenter::db;
+mod common;
 use bomcenter::state::AppState;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -65,7 +65,7 @@ async fn setup() -> TestApp {
     let data_dir: PathBuf = tmp.path().join("data");
     let web_dir: PathBuf = tmp.path().join("web");
     let cfg = Config::for_tests(data_dir.clone(), web_dir);
-    let pool = db::init_pool(&data_dir.join("bomcenter.db")).await.unwrap();
+    let pool = common::test_pool().await;
     let state = AppState::new(cfg, pool);
     TestApp {
         _tmp: tmp,
@@ -771,4 +771,30 @@ async fn library_import_merges_without_creating_projects_or_restocking() {
     assert_eq!(stats["projects"], 0);
     assert_eq!(stats["parts"], 1);
     assert_eq!(stats["total_stock"], 7);
+}
+
+#[tokio::test]
+async fn library_quantities_restock_and_zero_preserve_project() {
+    let t = setup().await;
+    let (_, commit) = t.import_new_project("test.csv", "text/csv", MINI_CSV, "实物测试").await;
+    let id = num(&commit["project_id"]);
+    let detail = t.get_json(&format!("/api/projects/{id}")).await;
+    let part = num(&detail["items"][0]["part_id"]);
+    let url = format!("/api/projects/{id}/parts/add-to-library");
+    for qty in [4, 3] {
+        let r = t.post(&url, json!({"restock":true,"items":[{"part_id":part,"qty":qty}]})).await;
+        assert_eq!(r.json()["added"], 1);
+    }
+    assert_eq!(t.get_json(&format!("/api/parts/{part}")).await["stock_qty"], 7);
+    let r = t.send(Method::PUT, &format!("/api/parts/{part}/stock"), Some(json!({"qty":0}))).await;
+    assert_eq!(r.json()["in_library"], false);
+    let rows = t.get_json(&format!("/api/projects/{id}")).await;
+    assert_eq!(rows["items"].as_array().unwrap().len(), 2);
+    let preview = t.upload_preview("test.csv","text/csv",MINI_CSV).await.json();
+    let token = &preview["token"];
+    let rows = t.post("/api/import/library/rows",json!({"token":token})).await.json();
+    assert_eq!(rows.as_array().unwrap().len(),2);
+    let result = t.post("/api/import/library",json!({"token":token,"quantities":[2,0]})).await.json();
+    assert_eq!(result["total_qty"],2);
+    assert_eq!(t.get_json("/api/projects").await.as_array().unwrap().len(),1);
 }

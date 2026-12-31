@@ -43,17 +43,17 @@ export default function ImportUploadStep({
             <li>
               CSV / Excel（.csv、.xlsx、.xls、.xlsb、.ods）：自动识别表头，下一步可手动调整字段映射。
             </li>
-            {!library && <li>
+            <li>
               嘉立创专业版工程（.epro2、.epro、.eprj3 以及 .zip 压缩包）与 .esch、.esch2：直接解析为分组后的 BOM
               行；旧版 .eprj2 请先在嘉立创 EDA 中导出为 .epro2。
-            </li>}
+            </li>
             <li>单个文件不超过 {formatBytes(MAX_IMPORT_BYTES)}；表头行、工作表可在下一步切换。</li>
           </ul>
         }
       />
       <Dragger
         key={uploadKey}
-        accept={library ? '.csv,.xlsx,.xls,.xlsb,.ods' : ACCEPT_IMPORT_FILES}
+        accept={ACCEPT_IMPORT_FILES}
         multiple={false}
         maxCount={1}
         disabled={uploading}
@@ -68,7 +68,7 @@ export default function ImportUploadStep({
           {uploading ? '正在解析文件，请稍候…' : '点击选择文件，或将文件拖拽到此处'}
         </p>
         <p className="ant-upload-hint">
-          {library ? '仅登记手头实物，不创建工程。' : <>CSV / Excel 表头自动识别，可手动映射；<br />
+          {library ? '支持 BOM 表格或 EDA 工程文件，仅登记实物，不创建工程。' : <>CSV / Excel 表头自动识别，可手动映射；<br />
           支持嘉立创工程包（.epro2 / .epro / .eprj3）、KiCad（.kicad_pcb / .kicad_sch /
           .zip）、Eagle（.sch / .brd / .zip）、Altium（.SchDoc / .PcbDoc / .zip）；<br />
           其余 EDA 格式（OrCAD / PADS / DipTrace / CADSTAR / LTspice / EasyEDA 等）在服务器配置

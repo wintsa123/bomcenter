@@ -2,7 +2,7 @@
 //!
 //! 写操作的高层函数（`*_part`、`create_category` 等）自行开启事务；
 //! 需要被其它写操作复用的底层函数（如 `find_or_create_part`、`upsert_attribute`）
-//! 接收 `&mut SqliteConnection`，由调用方在事务中组合。
+//! 接收 `&mut PgConnection`，由调用方在事务中组合。
 
 pub mod attributes;
 pub mod assets;

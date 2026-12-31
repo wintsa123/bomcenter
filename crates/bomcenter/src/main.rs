@@ -4,7 +4,6 @@ use bomcenter::db;
 use bomcenter::error::AppError;
 use bomcenter::state::AppState;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() {
@@ -39,8 +38,10 @@ async fn run(cfg: Config) -> Result<(), AppError> {
     let staging = cfg.data_dir.join("staging");
     std::fs::create_dir_all(&staging).map_err(|e| AppError::internal("create staging", e))?;
 
-    let db_path: PathBuf = cfg.data_dir.join("bomcenter.db");
-    let pool = db::init_pool(&db_path).await?;
+    let pool = db::init_pool().await?;
+    if std::env::args().any(|arg| arg == "--migrate-only") {
+        return Ok(());
+    }
     let state = AppState::new(cfg.clone(), pool);
     let app = build_app(state);
 

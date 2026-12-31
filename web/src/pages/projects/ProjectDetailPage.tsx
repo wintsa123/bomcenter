@@ -271,7 +271,7 @@ export default function ProjectDetailPage() {
   const [editingPart, setEditingPart] = useState<Part | null>(null);
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [viewer3dOpen, setViewer3dOpen] = useState(false);
-  const [addToLibraryOpen, setAddToLibraryOpen] = useState(false);
+  const [libraryItems, setLibraryItems] = useState<BomItem[]>();
   const gridRef = useRef<AgGridReact<BomItem>>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [itemForm, setItemForm] = useState<ItemFormState>({
@@ -699,7 +699,7 @@ export default function ProjectDetailPage() {
       {
         headerName: '操作',
         colId: 'actions',
-        width: isLocked ? 96 : 150,
+        width: isLocked ? 116 : 206,
         minWidth: 90,
         pinned: 'right',
         filter: false,
@@ -710,6 +710,7 @@ export default function ProjectDetailPage() {
           if (!record) return null;
           return (
             <Space size={0} className="bom-row-actions">
+              <Button type="link" size="small" onClick={() => setLibraryItems([record])}>入库</Button>
               {!isLocked && (
                 <Button type="link" size="small" onClick={() => openEditItem(record)}>
                   编辑
@@ -1027,11 +1028,11 @@ export default function ProjectDetailPage() {
               </span>
             </Tooltip>
           )}
-          <Button disabled={!project.pending_part_count}
+          <Button disabled={!items.length}
               icon={<InboxOutlined />}
-              onClick={() => setAddToLibraryOpen(true)}
+              onClick={() => setLibraryItems(items)}
             >
-              BOM 导入物料库 ({formatCount(project.pending_part_count)})
+              BOM 导入物料库 ({formatCount(project.part_count)})
           </Button>
           <Button icon={<DownloadOutlined />} onClick={handleExport}>
             导出 CSV
@@ -1273,11 +1274,11 @@ export default function ProjectDetailPage() {
         )}
       </Modal>
       <AddToLibraryModal
-        open={addToLibraryOpen}
+        open={!!libraryItems}
         projectId={projectId}
-        items={items}
-        onClose={() => setAddToLibraryOpen(false)}
-        onDone={() => setAddToLibraryOpen(false)}
+        items={libraryItems ?? []}
+        onClose={() => setLibraryItems(undefined)}
+        onDone={() => setLibraryItems(undefined)}
       />
 
       {contextMenu && (

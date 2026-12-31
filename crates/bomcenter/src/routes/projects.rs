@@ -138,6 +138,6 @@ async fn add_parts_to_library(
 ) -> Result<Json<AddToLibraryResponse>, AppError> {
     let id = repo::query::parse_path_id(&id, "工程")?;
     let input = parse_json(payload)?;
-    let resp = repo::projects::add_parts_to_library(&state.db, id, &input.items).await?;
+    let resp = repo::projects::add_parts_to_library(&state.db, id, &input.items, input.restock).await?;
     Ok(Json(resp))
 }

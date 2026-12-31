@@ -14,6 +14,7 @@ pub mod jlc;
 pub mod jlc_pcb;
 pub mod kicad;
 pub mod kicad_cli;
+mod schematic;
 pub mod staging;
 pub mod table;
 
@@ -115,7 +116,7 @@ fn jlc_from_zip(
             detected_format,
             suggested_project_name,
         } => {
-            let assets = staging::staged_assets_from(&parsed.assets);
+
             let mut staged = StagedData::jlc(
                 &detected_format,
                 original_name.to_string(),
@@ -124,7 +125,9 @@ fn jlc_from_zip(
                 parsed.warnings,
                 parsed.stats,
             );
-            staged.assets = assets;
+
+            staged.assets = staging::staged_assets_from(&parsed.assets);
+            staged.blobs = parsed.assets;
             staged.board_model = parsed.board_model;
             Ok(staged)
         }
@@ -370,6 +373,8 @@ fn parse_misc_format(
                 parsed.warnings,
                 parsed.stats,
             );
+            staged.assets = staging::staged_assets_from(&parsed.assets);
+            staged.blobs = parsed.assets;
             staged.board_model = parsed.board_model;
             return Ok(staged);
         }
@@ -398,14 +403,18 @@ fn parse_container_or_stream(
     if let Some(line) = first {
         if line.starts_with('{') && line.contains("||") {
             let parsed = jlc::parse_jlc_single_text(&text)?;
-            return Ok(StagedData::jlc(
+            let mut staged = StagedData::jlc(
                 ext_format,
                 original_name.to_string(),
                 suggested.to_string(),
                 parsed.items,
                 parsed.warnings,
                 parsed.stats,
-            ));
+            );
+            staged.assets = staging::staged_assets_from(&parsed.assets);
+            staged.blobs = parsed.assets;
+            staged.board_model = parsed.board_model;
+            return Ok(staged);
         }
     }
     Err(AppError::bad_request(
@@ -489,6 +498,8 @@ pub fn parse_upload(cfg: &Config, filename: &str, bytes: &[u8]) -> Result<Staged
                 parsed.warnings,
                 parsed.stats,
             );
+            staged.assets = staging::staged_assets_from(&parsed.assets);
+            staged.blobs = parsed.assets;
             staged.board_model = parsed.board_model;
             Ok(staged)
         }
@@ -741,16 +752,8 @@ pub fn preview_from_upload_bytes(
     let response = build_preview_response(&token, &staged, sheet, header_row, None, None)?;
     staging::cleanup_staging(cfg);
     staging::save_staged(cfg, &token, &staged)?;
-    // 图片资产字节另存到 `<token>.assets/`（失败不影响预览，只是预览图不可见）。
-    if !staged.assets.is_empty() {
-        // 重新解析一次以拿到图片字节：表格类没有资产，只有嘉立创 ZIP 会走到这里。
-        if let Ok(jlc::ZipOutcome::Jlc { parsed, .. }) =
-            jlc::parse_zip(bytes, &staged.detected_format, &staged.suggested_project_name)
-        {
-            for asset in &parsed.assets {
-                let _ = staging::save_asset_blob(cfg, &token, &asset.key, &asset.data);
-            }
-        }
+    for asset in &staged.blobs {
+        staging::save_asset_blob(cfg, &token, &asset.key, &asset.data)?;
     }
     Ok(response)
 }

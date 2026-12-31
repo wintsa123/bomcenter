@@ -11,7 +11,7 @@ use crate::repo::query::parse_path_id;
 use crate::util::now_iso;
 use serde_json::json;
 use sqlx::query_builder::QueryBuilder;
-use sqlx::{FromRow, Sqlite, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, Postgres, PgConnection, PgPool};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -86,12 +86,12 @@ struct UsageAcc {
 }
 
 /// 已占用量的 SQL 子查询（依赖外层别名 `p`）：所有 active 且未扣减工程的本物料 BOM 用量合计。
-const RESERVED_SQL: &str = "(SELECT COALESCE(SUM(bi_r.qty), 0) FROM bom_items bi_r \
+const RESERVED_SQL: &str = "(SELECT COALESCE(SUM(bi_r.qty)::bigint, 0) FROM bom_items bi_r \
      JOIN projects pr_r ON pr_r.id = bi_r.project_id \
      WHERE bi_r.part_id = p.id AND pr_r.status = 'active' AND pr_r.stock_consumed = 0)";
 
 /// 可用量表达式：现有库存 − 已占用量（可为负）。
-const AVAILABLE_SQL: &str = "(p.stock_qty - (SELECT COALESCE(SUM(bi_a.qty), 0) FROM bom_items bi_a \
+const AVAILABLE_SQL: &str = "(p.stock_qty - (SELECT COALESCE(SUM(bi_a.qty)::bigint, 0) FROM bom_items bi_a \
      JOIN projects pr_a ON pr_a.id = bi_a.project_id \
      WHERE bi_a.part_id = p.id AND pr_a.status = 'active' AND pr_a.stock_consumed = 0))";
 
@@ -113,13 +113,13 @@ fn duplicate_part_error(existing_id: i64) -> AppError {
 
 /// 读取单个物料的原始行（不含分类名/属性/使用情况）。
 pub async fn load_part_core(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: i64,
 ) -> Result<Option<PartCore>, AppError> {
     let row: Option<PartCore> = sqlx::query_as(
         "SELECT id, dedupe_key, category_id, value, package, mpn, manufacturer, supplier, \
          supplier_part, description, datasheet_url, stock_qty, in_library, created_at, updated_at \
-         FROM parts WHERE id = ?",
+         FROM parts WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -131,7 +131,7 @@ pub async fn load_part_core(
 ///
 /// 属性按 (sort_order, attribute_id) 排序；usage 每个工程一行（qty 求和、位号合并去重自然排序）。
 pub async fn load_parts(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     ids: &[i64],
 ) -> Result<Vec<Part>, AppError> {
     if ids.is_empty() {
@@ -147,7 +147,7 @@ pub async fn load_parts(
     }
 
     // 1) 基础行 + 分类名
-    let mut qb = QueryBuilder::<Sqlite>::new(
+    let mut qb = QueryBuilder::<Postgres>::new(
         "SELECT p.id, p.category_id, c.name AS category_name, p.value, p.package, p.mpn, \
          p.manufacturer, p.supplier, p.supplier_part, p.description, p.datasheet_url, \
          p.stock_qty, p.in_library, p.created_at, p.updated_at \
@@ -163,7 +163,7 @@ pub async fn load_parts(
     let base_rows: Vec<PartListRow> = qb.build_query_as().fetch_all(&mut *conn).await?;
 
     // 2) 属性（一次批量查询，避免 N+1）
-    let mut qb = QueryBuilder::<Sqlite>::new(
+    let mut qb = QueryBuilder::<Postgres>::new(
         "SELECT pa.part_id, pa.attribute_id, d.key, d.label, d.unit, d.data_type, \
          pa.value_text, pa.value_num \
          FROM part_attributes pa JOIN attribute_defs d ON d.id = pa.attribute_id \
@@ -191,7 +191,7 @@ pub async fn load_parts(
     }
 
     // 3) 使用情况（一次批量查询，在内存里按工程聚合）
-    let mut qb = QueryBuilder::<Sqlite>::new(
+    let mut qb = QueryBuilder::<Postgres>::new(
         "SELECT bi.part_id, bi.project_id, pr.name AS project_name, bi.qty, bi.designators, \
          pr.status AS project_status, pr.stock_consumed AS stock_consumed \
          FROM bom_items bi JOIN projects pr ON pr.id = bi.project_id \
@@ -223,8 +223,8 @@ pub async fn load_parts(
     }
 
     // 3.5) 已占用量（一次批量聚合：active 且未扣减工程的 BOM 用量合计）
-    let mut qb = QueryBuilder::<Sqlite>::new(
-        "SELECT bi.part_id AS part_id, COALESCE(SUM(bi.qty), 0) AS qty \
+    let mut qb = QueryBuilder::<Postgres>::new(
+        "SELECT bi.part_id AS part_id, COALESCE(SUM(bi.qty)::bigint, 0) AS qty \
          FROM bom_items bi JOIN projects pr ON pr.id = bi.project_id \
          WHERE pr.status = 'active' AND pr.stock_consumed = 0 AND bi.part_id IN (",
     );
@@ -295,7 +295,7 @@ pub async fn load_parts(
 }
 
 /// 读取单个完整 Part。
-pub async fn load_part(conn: &mut SqliteConnection, id: i64) -> Result<Option<Part>, AppError> {
+pub async fn load_part(conn: &mut PgConnection, id: i64) -> Result<Option<Part>, AppError> {
     let mut parts = load_parts(conn, &[id]).await?;
     Ok(parts.pop())
 }
@@ -404,7 +404,7 @@ struct ResolvedAttrFilter {
 
 /// 解析 `key:op:value` 并查找属性定义；未知 key → 400 `UNKNOWN_ATTRIBUTE`。
 async fn resolve_attr_filters(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     raw_filters: &[String],
 ) -> Result<Vec<ResolvedAttrFilter>, AppError> {
     let mut out = Vec::with_capacity(raw_filters.len());
@@ -471,7 +471,7 @@ async fn resolve_attr_filters(
 /// 数值属性（data_type='number'）优先比较 part_attributes.value_num：
 /// 过滤值用 `parse_for_unit(value, def.unit)` 解析；解析失败回退文本比较。
 /// `ne` 与等值相反：不存在该属性或属性值不等于过滤值时均匹配。
-fn push_attr_filter(qb: &mut QueryBuilder<'_, Sqlite>, f: &ResolvedAttrFilter) {
+fn push_attr_filter(qb: &mut QueryBuilder<'_, Postgres>, f: &ResolvedAttrFilter) {
     let id = f.def.id;
     let numeric = f.def.data_type == "number";
     match f.op {
@@ -528,7 +528,7 @@ fn push_attr_filter(qb: &mut QueryBuilder<'_, Sqlite>, f: &ResolvedAttrFilter) {
                 "EXISTS (SELECT 1 FROM part_attributes pa WHERE pa.part_id = p.id AND pa.attribute_id = ",
             )
             .push_bind(id)
-            .push(" AND instr(lower(pa.value_text), lower(")
+            .push(" AND strpos(lower(pa.value_text), lower(")
             .push_bind(f.value.clone())
             .push(")) > 0)");
         }
@@ -612,7 +612,7 @@ fn push_attr_filter(qb: &mut QueryBuilder<'_, Sqlite>, f: &ResolvedAttrFilter) {
 
 /// 追加 FROM 之后的全部 WHERE 条件（同键 OR、跨键 AND、属性条件之间 AND）。
 fn push_part_filters(
-    qb: &mut QueryBuilder<'_, Sqlite>,
+    qb: &mut QueryBuilder<'_, Postgres>,
     q: &PartListQuery,
     attrs: &[ResolvedAttrFilter],
 ) {
@@ -643,15 +643,15 @@ fn push_part_filters(
     if let Some(text) = &q.q {
         if !text.is_empty() {
             next_cond!();
-            qb.push("(instr(lower(p.value), lower(")
+            qb.push("(strpos(lower(p.value), lower(")
                 .push_bind(text.clone())
-                .push(")) > 0 OR instr(lower(p.mpn), lower(")
+                .push(")) > 0 OR strpos(lower(p.mpn), lower(")
                 .push_bind(text.clone())
-                .push(")) > 0 OR instr(lower(p.manufacturer), lower(")
+                .push(")) > 0 OR strpos(lower(p.manufacturer), lower(")
                 .push_bind(text.clone())
-                .push(")) > 0 OR instr(lower(p.supplier_part), lower(")
+                .push(")) > 0 OR strpos(lower(p.supplier_part), lower(")
                 .push_bind(text.clone())
-                .push(")) > 0 OR instr(lower(p.description), lower(")
+                .push(")) > 0 OR strpos(lower(p.description), lower(")
                 .push_bind(text.clone())
                 .push(")) > 0)");
         }
@@ -733,14 +733,14 @@ fn push_part_filters(
 }
 
 /// 追加 ORDER BY 子句（方向只来自布尔值，排序键来自白名单枚举）。
-fn push_order(qb: &mut QueryBuilder<'_, Sqlite>, sort: PartSort, desc: bool) {
+fn push_order(qb: &mut QueryBuilder<'_, Postgres>, sort: PartSort, desc: bool) {
     let dir = if desc { "DESC" } else { "ASC" };
     match sort {
         PartSort::UpdatedAt => {
             qb.push("p.updated_at ").push(dir).push(", p.id ").push(dir);
         }
         PartSort::Value => {
-            qb.push("p.value COLLATE NOCASE ")
+            qb.push("lower(p.value) ")
                 .push(dir)
                 .push(", p.id ")
                 .push(dir);
@@ -748,19 +748,19 @@ fn push_order(qb: &mut QueryBuilder<'_, Sqlite>, sort: PartSort, desc: bool) {
         PartSort::Category => {
             qb.push("c.sort_order ")
                 .push(dir)
-                .push(", c.name COLLATE NOCASE ")
+                .push(", lower(c.name) ")
                 .push(dir)
                 .push(", p.id ")
                 .push(dir);
         }
         PartSort::Manufacturer => {
-            qb.push("p.manufacturer COLLATE NOCASE ")
+            qb.push("lower(p.manufacturer) ")
                 .push(dir)
                 .push(", p.id ")
                 .push(dir);
         }
         PartSort::SupplierPart => {
-            qb.push("p.supplier_part COLLATE NOCASE ")
+            qb.push("lower(p.supplier_part) ")
                 .push(dir)
                 .push(", p.id ")
                 .push(dir);
@@ -798,7 +798,7 @@ fn push_order(qb: &mut QueryBuilder<'_, Sqlite>, sort: PartSort, desc: bool) {
 
 /// GET /api/parts 主查询：过滤、排序、分页，再批量装配属性与使用情况。
 pub async fn list_parts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     query: &PartListQuery,
 ) -> Result<PartListResponse, AppError> {
     let mut conn = pool.acquire().await?;
@@ -806,7 +806,7 @@ pub async fn list_parts(
 
     // 总数
     let mut count_qb =
-        QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM parts p JOIN categories c ON c.id = p.category_id");
+        QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM parts p JOIN categories c ON c.id = p.category_id");
     push_part_filters(&mut count_qb, query, &attrs);
     let total: i64 = count_qb.build_query_scalar().fetch_one(&mut *conn).await?;
 
@@ -815,7 +815,7 @@ pub async fn list_parts(
     let page_size = query.page_size.clamp(1, 200);
     let offset = (page - 1).saturating_mul(page_size);
     let mut qb =
-        QueryBuilder::<Sqlite>::new("SELECT p.id FROM parts p JOIN categories c ON c.id = p.category_id");
+        QueryBuilder::<Postgres>::new("SELECT p.id FROM parts p JOIN categories c ON c.id = p.category_id");
     push_part_filters(&mut qb, query, &attrs);
     qb.push(" ORDER BY ");
     push_order(&mut qb, query.sort, query.desc);
@@ -838,7 +838,7 @@ pub async fn list_parts(
 
 /// 分类推断：显式分类必须存在；缺省时按 `value + description` 推断分类名并在库中查 id。
 async fn resolve_category_id(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     explicit: Option<i64>,
     value: &str,
     description: &str,
@@ -867,7 +867,7 @@ async fn resolve_category_id(
 
 /// 复用已有物料：只补齐空字段、只添加缺失属性（不覆盖已有非空字段，category 不变）。
 async fn reuse_part(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     existing_id: i64,
     incoming: &PartCore,
     resolved_attrs: &[ResolvedAttr],
@@ -902,8 +902,8 @@ async fn reuse_part(
     if changed {
         let now = now_iso();
         sqlx::query(
-            "UPDATE parts SET value = ?, package = ?, mpn = ?, manufacturer = ?, supplier = ?, \
-             supplier_part = ?, description = ?, datasheet_url = ?, updated_at = ? WHERE id = ?",
+            "UPDATE parts SET value = $1, package = $2, mpn = $3, manufacturer = $4, supplier = $5, \
+             supplier_part = $6, description = $7, datasheet_url = $8, updated_at = $9 WHERE id = $10",
         )
         .bind(&updated.value)
         .bind(&updated.package)
@@ -931,7 +931,7 @@ async fn reuse_part(
         attr_added = true;
     }
     if attr_added && !changed {
-        sqlx::query("UPDATE parts SET updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE parts SET updated_at = $1 WHERE id = $2")
             .bind(now_iso())
             .bind(existing_id)
             .execute(&mut *conn)
@@ -946,7 +946,7 @@ async fn reuse_part(
 /// - 未找到：插入 part + 属性，返回 `(id, false)`；
 /// - 未知属性 key → 400 `UNKNOWN_ATTRIBUTE`；显式分类不存在 → 404 `CATEGORY_NOT_FOUND`。
 pub async fn find_or_create_part(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     input: &PartInput,
 ) -> Result<(i64, bool), AppError> {
     find_or_create_part_with_library(conn, input, false).await
@@ -957,7 +957,7 @@ pub async fn find_or_create_part(
 /// - 手动创建（POST /api/parts 或 MCP 创建）传 `true`；
 /// - 工程 BOM 里手动新建的物料传 `false`（需要在工程页通过“添加到物料库”入库）。
 pub async fn find_or_create_part_with_library(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     input: &PartInput,
     in_library: bool,
 ) -> Result<(i64, bool), AppError> {
@@ -1022,16 +1022,18 @@ pub async fn find_or_create_part_with_library(
     };
 
     // 5) 查找 → 复用；未找到 → 插入。并发插入命中唯一键时重试一次查找。
-    for attempt in 0..2 {
+    for _ in 0..2 {
         let existing_id: Option<i64> =
-            sqlx::query_scalar("SELECT id FROM parts WHERE dedupe_key = ?")
+            sqlx::query_scalar("SELECT id FROM parts WHERE dedupe_key = $1")
                 .bind(&key)
                 .fetch_optional(&mut *conn)
                 .await?;
         if let Some(existing_id) = existing_id {
             reuse_part(conn, existing_id, &incoming, &resolved_attrs).await?;
-            if in_library {
-                sqlx::query("UPDATE parts SET in_library = 1 WHERE id = ? AND in_library = 0")
+            if in_library && stock_qty > 0 {
+                super::projects::stock_library_part(conn,&uuid::Uuid::new_v4().to_string(),None,existing_id,stock_qty,false).await?;
+            } else if in_library {
+                sqlx::query("UPDATE parts SET in_library = 1 WHERE id = $1 AND in_library = 0")
                     .bind(existing_id)
                     .execute(&mut *conn)
                     .await?;
@@ -1040,10 +1042,10 @@ pub async fn find_or_create_part_with_library(
         }
 
         let now = now_iso();
-        let res = sqlx::query(
+        let res = sqlx::query_scalar::<_, i64>(
             "INSERT INTO parts (dedupe_key, category_id, value, package, mpn, manufacturer, \
              supplier, supplier_part, description, datasheet_url, stock_qty, in_library, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (dedupe_key) DO NOTHING RETURNING id",
         )
         .bind(&incoming.dedupe_key)
         .bind(incoming.category_id)
@@ -1059,14 +1061,9 @@ pub async fn find_or_create_part_with_library(
         .bind(incoming.in_library)
         .bind(&now)
         .bind(&now)
-        .execute(&mut *conn)
-        .await;
-        let res = match res {
-            Ok(r) => r,
-            Err(err) if is_unique_violation(&err) && attempt == 0 => continue,
-            Err(err) => return Err(AppError::from(err)),
-        };
-        let new_id = res.last_insert_rowid();
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(new_id) = res else { continue };
         for r in &resolved_attrs {
             if let Some(value) = &r.value {
                 crate::repo::attributes::upsert_attribute(conn, new_id, &r.def, value).await?;
@@ -1082,7 +1079,7 @@ pub async fn find_or_create_part_with_library(
 
 /// POST /api/parts：事务内查找或创建，提交后装配完整 Part。
 pub async fn create_part(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: &PartInput,
 ) -> Result<PartSaveResponse, AppError> {
     let mut tx = pool.begin().await?;
@@ -1116,7 +1113,7 @@ pub async fn create_part(
 
 /// PATCH /api/parts/{id}：None=不变、Some("")=清空；重算 dedupe_key；属性按语义写入/删除。
 pub async fn update_part(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: i64,
     input: &PartInput,
 ) -> Result<PartSaveResponse, AppError> {
@@ -1183,7 +1180,7 @@ pub async fn update_part(
         core.category_id,
     );
     let conflict: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM parts WHERE dedupe_key = ? AND id <> ?")
+        sqlx::query_scalar("SELECT id FROM parts WHERE dedupe_key = $1 AND id <> $2")
             .bind(&new_key)
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -1199,9 +1196,9 @@ pub async fn update_part(
 
     let now = now_iso();
     let res = sqlx::query(
-        "UPDATE parts SET dedupe_key = ?, category_id = ?, value = ?, package = ?, mpn = ?, \
-         manufacturer = ?, supplier = ?, supplier_part = ?, description = ?, datasheet_url = ?, \
-         stock_qty = ?, updated_at = ? WHERE id = ?",
+        "UPDATE parts SET dedupe_key = $1, category_id = $2, value = $3, package = $4, mpn = $5, \
+         manufacturer = $6, supplier = $7, supplier_part = $8, description = $9, datasheet_url = $10, \
+         stock_qty = $11, updated_at = $12 WHERE id = $13",
     )
     .bind(&new_key)
     .bind(core.category_id)
@@ -1220,8 +1217,10 @@ pub async fn update_part(
     .await;
     if let Err(err) = res {
         if is_unique_violation(&err) {
+            tx.rollback().await?;
+            let mut tx = pool.acquire().await?;
             let existing_id: Option<i64> =
-                sqlx::query_scalar("SELECT id FROM parts WHERE dedupe_key = ? AND id <> ?")
+                sqlx::query_scalar("SELECT id FROM parts WHERE dedupe_key = $1 AND id <> $2")
                     .bind(&new_key)
                     .bind(id)
                     .fetch_optional(&mut *tx)
@@ -1268,9 +1267,9 @@ struct PartUsageSummaryRow {
 /// DELETE /api/parts/{id}?force=true：
 /// 被 bom_items 引用且 force≠true → 409 `PART_IN_USE`（按工程聚合）；
 /// force=true 时事务内删除该物料的所有 bom_items、再删物料，并更新受影响工程的 updated_at。
-pub async fn delete_part(pool: &SqlitePool, id: i64, force: bool) -> Result<(), AppError> {
+pub async fn delete_part(pool: &PgPool, id: i64, force: bool) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM parts WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -1282,9 +1281,9 @@ pub async fn delete_part(pool: &SqlitePool, id: i64, force: bool) -> Result<(), 
     }
 
     let usages: Vec<PartUsageSummaryRow> = sqlx::query_as(
-        "SELECT bi.project_id, pr.name AS project_name, SUM(bi.qty) AS qty \
+        "SELECT bi.project_id, pr.name AS project_name, SUM(bi.qty)::bigint AS qty \
          FROM bom_items bi JOIN projects pr ON pr.id = bi.project_id \
-         WHERE bi.part_id = ? GROUP BY bi.project_id, pr.name ORDER BY bi.project_id ASC",
+         WHERE bi.part_id = $1 GROUP BY bi.project_id, pr.name ORDER BY bi.project_id ASC",
     )
     .bind(id)
     .fetch_all(&mut *tx)
@@ -1311,20 +1310,20 @@ pub async fn delete_part(pool: &SqlitePool, id: i64, force: bool) -> Result<(), 
     if !usages.is_empty() {
         let now = now_iso();
         for u in &usages {
-            sqlx::query("UPDATE projects SET updated_at = ? WHERE id = ?")
+            sqlx::query("UPDATE projects SET updated_at = $1 WHERE id = $2")
                 .bind(&now)
                 .bind(u.project_id)
                 .execute(&mut *tx)
                 .await?;
         }
-        sqlx::query("DELETE FROM bom_items WHERE part_id = ?")
+        sqlx::query("DELETE FROM bom_items WHERE part_id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
     }
 
     crate::repo::attributes::delete_all_values(&mut tx, id).await?;
-    sqlx::query("DELETE FROM parts WHERE id = ?")
+    sqlx::query("DELETE FROM parts WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;

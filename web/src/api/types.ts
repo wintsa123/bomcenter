@@ -391,6 +391,12 @@ export interface Board3dComponent {
 }
 
 export interface Board3dModel {
+  name?: string;
+  other_boards?: Board3dModel[];
+  /** 中心、宽高、旋转角、孔径、层 */
+  pads?: [number, number, number, number, number, number, number][];
+  /** 起点、终点、线宽、层 */
+  traces?: [number, number, number, number, number, number][];
   unit: string;
   board: {
     outline: [number, number][];

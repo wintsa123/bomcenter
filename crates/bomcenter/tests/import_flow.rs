@@ -7,12 +7,12 @@ use axum::Router;
 use bomcenter::api_types::{ImportCommitResponse, PreviewResponse};
 use bomcenter::build_app;
 use bomcenter::config::Config;
-use bomcenter::db;
+mod common;
 use bomcenter::import::staging::{self, StagedData};
 use bomcenter::state::AppState;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -24,7 +24,7 @@ use tower::ServiceExt;
 struct TestEnv {
     _dir: TempDir,
     cfg: Config,
-    pool: SqlitePool,
+    pool: PgPool,
     app: Router,
 }
 
@@ -38,8 +38,7 @@ impl TestEnv {
         let mut cfg = Config::for_tests(dir.path().to_path_buf(), dir.path().join("web"));
         cfg.max_upload_bytes = max_upload_bytes;
         std::fs::create_dir_all(cfg.data_dir.join("staging")).unwrap();
-        let db_path = cfg.data_dir.join("bomcenter.db");
-        let pool = db::init_pool(&db_path).await.unwrap();
+        let pool = common::test_pool().await;
         let state = AppState::new(cfg.clone(), pool.clone());
         let app = build_app(state);
         Self {
@@ -289,7 +288,7 @@ fn tiny_epro2() -> Vec<u8> {
     ])
 }
 
-async fn count(pool: &SqlitePool, sql: &str) -> i64 {
+async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar::<_, i64>(sql).fetch_one(pool).await.unwrap()
 }
 
@@ -378,7 +377,7 @@ async fn preview_upload_commit_create_and_verify_db_and_get_project() {
     // 3) 数据库校验
     let project_id = result.project_id;
     let (name, desc, source_type, source_file): (String, String, String, String) = sqlx::query_as(
-        "SELECT name, description, source_type, source_file FROM projects WHERE id = ?",
+        "SELECT name, description, source_type, source_file FROM projects WHERE id = $1",
     )
     .bind(project_id)
     .fetch_one(&env.pool)
@@ -700,7 +699,7 @@ async fn create_conflict_replace_and_merge_modes() {
     assert!(!staging::staging_path(&env.cfg, &preview2.token).exists());
 
     let (name, desc, source_file): (String, String, String) = sqlx::query_as(
-        "SELECT name, description, source_file FROM projects WHERE id = ?",
+        "SELECT name, description, source_file FROM projects WHERE id = $1",
     )
     .bind(project_id)
     .fetch_one(&env.pool)
@@ -746,7 +745,7 @@ async fn create_conflict_replace_and_merge_modes() {
     assert_eq!(merged.designator_count, 2, "本次导入行位号 C4,R2");
     assert_eq!(merged.total_qty, 3);
 
-    let (desc,): (String,) = sqlx::query_as("SELECT description FROM projects WHERE id = ?")
+    let (desc,): (String,) = sqlx::query_as("SELECT description FROM projects WHERE id = $1")
         .bind(project_id)
         .fetch_one(&env.pool)
         .await
@@ -900,7 +899,7 @@ async fn jlc_epro2_preview_json_and_commit() {
     assert!(!staging::staging_path(&env.cfg, &preview.token).exists());
 
     let (source_type, source_file, desc): (String, String, String) = sqlx::query_as(
-        "SELECT source_type, source_file, description FROM projects WHERE id = ?",
+        "SELECT source_type, source_file, description FROM projects WHERE id = $1",
     )
     .bind(result.project_id)
     .fetch_one(&env.pool)
@@ -911,7 +910,7 @@ async fn jlc_epro2_preview_json_and_commit() {
     assert_eq!(desc, "来自 epro2");
 
     let (des, qty): (String, i64) =
-        sqlx::query_as("SELECT designators, qty FROM bom_items WHERE project_id = ?")
+        sqlx::query_as("SELECT designators, qty FROM bom_items WHERE project_id = $1")
             .bind(result.project_id)
             .fetch_one(&env.pool)
             .await
@@ -1152,7 +1151,7 @@ async fn multipart_options_and_request_validation() {
     assert_eq!(value["error"]["code"], "UNSUPPORTED_MEDIA_TYPE");
 
     // 旧版 eprj2 → 415 UNSUPPORTED_EPRJ2（multipart 路径）
-    let mut sqlite = Vec::from(&b"SQLite format 3\0"[..]);
+    let mut sqlite = Vec::from(&b"PostgreSQL format 3\0"[..]);
     sqlite.extend_from_slice(&[0u8; 32]);
     let (status, value) = send_json(
         &env.app,

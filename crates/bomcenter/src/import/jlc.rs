@@ -333,6 +333,7 @@ pub fn parse_jlc_streams(streams: &[&str]) -> Result<JlcParsed, AppError> {
         parse_stream(stream, &mut state);
     }
     let mut parsed = build_jlc_rows(&state);
+    parsed.assets = super::schematic::render(streams);
     parsed.board_model = crate::import::jlc_pcb::parse_jlc_board(streams);
     Ok(parsed)
 }
@@ -1064,7 +1065,7 @@ pub fn parse_zip(
         .iter()
         .filter(|(_, name)| {
             let lower = name.to_lowercase();
-            lower.starts_with("image/") && !lower.ends_with('/')
+            (lower.starts_with("image/") || lower.contains("/image/")) && !lower.ends_with('/')
         })
         .cloned()
         .collect();
@@ -1122,6 +1123,13 @@ pub fn parse_zip(
                 height,
                 data,
             });
+        }
+        for sheet in parsed.assets {
+            if assets.len() < MAX_ASSET_COUNT && total_bytes + sheet.data.len() <= MAX_ASSETS_TOTAL_BYTES &&
+                !assets.iter().any(|a| a.doc_uuid == sheet.doc_uuid || a.key == sheet.key) {
+                total_bytes += sheet.data.len();
+                assets.push(sheet);
+            }
         }
         parsed.assets = assets;
     }

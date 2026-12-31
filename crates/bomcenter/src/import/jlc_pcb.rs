@@ -2,7 +2,7 @@
 //! `COMPONENT`/`ATTR`/`POLY` 与 `FOOTPRINT` 文档的 `PAD`/`META`，构建
 //! 板框轮廓、元件位置与尺寸。
 //!
-//! 坐标单位为 0.01mm；`BoardBuilder` 统一缩放/翻转。板框取 PCB 文档
+//! 坐标单位为 mil；`BoardBuilder` 统一缩放/翻转。板框取 PCB 文档
 //! `layerId = 11`（OUTLINE 层）的 `POLY.path`：
 //! - `["R", x, y, width, height, rot, round]` 矩形（旧格式）；
 //! - 扁平序列：起始点 `x y` 后跟 `"L" endX endY` / `"ARC" angle endX endY`
@@ -12,8 +12,8 @@ use crate::import::board3d::{package_size, BoardBuilder, ComponentDraft};
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// 嘉立创坐标单位：0.01mm。
-const UNIT_MM: f64 = 0.01;
+/// 嘉立创坐标单位：mil。
+const UNIT_MM: f64 = 0.0254;
 /// 元件包围盒在焊盘外扩的边距（毫米）。
 const PAD_MARGIN_MM: f64 = 0.25;
 
@@ -33,6 +33,7 @@ struct JlcPad {
     width: f64,
     height: f64,
     relative_angle: f64,
+    hole: f64,
 }
 
 #[derive(Debug, Default)]
@@ -45,7 +46,9 @@ struct FootprintData {
 struct Scan {
     components: Vec<JlcComponent>,
     attrs_by_parent: HashMap<String, HashMap<String, String>>,
-    footprints: HashMap<String, FootprintData>,
+    title: String,
+    pads: Vec<[f64; 7]>,
+    traces: Vec<[f64; 6]>,
     outline_paths: Vec<Value>,
 }
 
@@ -65,7 +68,11 @@ fn string_of(value: &Value) -> Option<String> {
     }
 }
 
-fn scan_stream(stream: &str, scan: &mut Scan) {
+fn scan_stream(
+    stream: &str,
+    boards: &mut Vec<Scan>,
+    footprints: &mut HashMap<String, FootprintData>,
+) {
     let mut current_type = String::new();
     let mut current_uuid = String::new();
     for raw_line in stream.lines() {
@@ -103,10 +110,42 @@ fn scan_stream(stream: &str, scan: &mut Scan) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_lowercase();
+            if current_type == "PCB" {
+                boards.push(Scan::default());
+            }
             continue;
         }
+        let scan = boards.last_mut().unwrap();
         match current_type.as_str() {
             "PCB" => match record_type {
+                "META" => scan.title = body["title"].as_str().unwrap_or_default().to_string(),
+                "PAD" | "VIA" => {
+                    let n = |k| f64_of(&body, k).unwrap_or_default();
+                    let size = |k| f64_of(&body["defaultPad"], k).unwrap_or(n("viaDiameter"));
+                    let hole = f64_of(&body["hole"], "width").unwrap_or(n("holeDiameter"));
+                    scan.pads.push([
+                        n("centerX"),
+                        n("centerY"),
+                        size("width"),
+                        size("height"),
+                        n("padAngle"),
+                        hole,
+                        n("layerId"),
+                    ]);
+                }
+                "LINE" => {
+                    let n = |k| f64_of(&body, k).unwrap_or_default();
+                    if matches!(body["layerId"].as_i64(), Some(1 | 2 | 3 | 4 | 11)) {
+                        scan.traces.push([
+                            n("startX"),
+                            n("startY"),
+                            n("endX"),
+                            n("endY"),
+                            n("width"),
+                            n("layerId"),
+                        ]);
+                    }
+                }
                 "COMPONENT" => {
                     let id = head
                         .get("id")
@@ -161,20 +200,16 @@ fn scan_stream(stream: &str, scan: &mut Scan) {
             },
             "FOOTPRINT" => match record_type {
                 "PAD" => {
-                    let fp = scan.footprints.entry(current_uuid.clone()).or_default();
+                    let fp = footprints.entry(current_uuid.clone()).or_default();
                     let (Some(cx), Some(cy)) = (f64_of(&body, "centerX"), f64_of(&body, "centerY"))
                     else {
                         continue;
                     };
                     let default_pad = body.get("defaultPad");
-                    let width = default_pad
-                        .and_then(|p| f64_of(p, "width"))
-                        .unwrap_or(0.0);
-                    let height = default_pad
-                        .and_then(|p| f64_of(p, "height"))
-                        .unwrap_or(0.0);
-                    let relative_angle = f64_of(&body, "relativeAngle")
-                        .or_else(|| f64_of(&body, "padAngle"))
+                    let width = default_pad.and_then(|p| f64_of(p, "width")).unwrap_or(0.0);
+                    let height = default_pad.and_then(|p| f64_of(p, "height")).unwrap_or(0.0);
+                    let relative_angle = f64_of(&body, "padAngle")
+                        .or_else(|| f64_of(&body, "relativeAngle"))
                         .unwrap_or(0.0);
                     fp.pads.push(JlcPad {
                         center_x: cx,
@@ -182,16 +217,15 @@ fn scan_stream(stream: &str, scan: &mut Scan) {
                         width,
                         height,
                         relative_angle,
+                        hole: f64_of(&body["hole"], "width").unwrap_or_default(),
                     });
                 }
                 "META" => {
                     if let Some(title) = body.get("title").and_then(|v| v.as_str()) {
                         let title = title.trim();
                         if !title.is_empty() {
-                            scan.footprints
-                                .entry(current_uuid.clone())
-                                .or_default()
-                                .title = title.to_string();
+                            footprints.entry(current_uuid.clone()).or_default().title =
+                                title.to_string();
                         }
                     }
                 }
@@ -225,7 +259,11 @@ fn add_path_segments(path: &Value, builder: &mut BoardBuilder) -> bool {
         );
     };
     // 旧格式：["R", x, y, w, h, rot, round]
-    if items[0].as_str().map(|s| s.eq_ignore_ascii_case("R")).unwrap_or(false) {
+    if items[0]
+        .as_str()
+        .map(|s| s.eq_ignore_ascii_case("R"))
+        .unwrap_or(false)
+    {
         if let (Some(x), Some(y), Some(w), Some(h)) = (num(1), num(2), num(3), num(4)) {
             corner_cases(builder, x, y, w, h);
             return true;
@@ -240,7 +278,18 @@ fn add_path_segments(path: &Value, builder: &mut BoardBuilder) -> bool {
     let mut idx = 2usize;
     while idx < items.len() {
         let Some(token) = items[idx].as_str() else {
-            idx += 1;
+            if let (Some(x), Some(y)) = (num(idx), num(idx + 1)) {
+                builder.add_segment(
+                    [cur_x * UNIT_MM, cur_y * UNIT_MM],
+                    [x * UNIT_MM, y * UNIT_MM],
+                );
+                cur_x = x;
+                cur_y = y;
+                added = true;
+                idx += 2;
+            } else {
+                idx += 1;
+            }
             continue;
         };
         let token = token.to_ascii_uppercase();
@@ -382,10 +431,20 @@ fn rotated_aabb_half(w: f64, h: f64, angle_deg: f64) -> (f64, f64) {
 
 /// 从嘉立创工程记录流中提取 PCB 3D 模型；没有 PCB 数据时返回 None。
 pub fn parse_jlc_board(streams: &[&str]) -> Option<Value> {
-    let mut scan = Scan::default();
+    let mut boards = vec![Scan::default()];
+    let mut footprints = HashMap::new();
     for stream in streams {
-        scan_stream(stream, &mut scan);
+        scan_stream(stream, &mut boards, &mut footprints);
     }
+    super::board3d::combine_boards(
+        boards
+            .into_iter()
+            .filter_map(|s| build_board(s, &footprints))
+            .collect(),
+    )
+}
+
+fn build_board(mut scan: Scan, footprints: &HashMap<String, FootprintData>) -> Option<Value> {
     if scan.components.is_empty() && scan.outline_paths.is_empty() {
         return None;
     }
@@ -393,6 +452,12 @@ pub fn parse_jlc_board(streams: &[&str]) -> Option<Value> {
     for path in &scan.outline_paths {
         add_path_segments(path, &mut builder);
     }
+    for &[x, y, u, v, _, layer] in &scan.traces {
+        if layer == 11. {
+            builder.add_segment([x * UNIT_MM, y * UNIT_MM], [u * UNIT_MM, v * UNIT_MM]);
+        }
+    }
+    let mut budget = 100_000usize;
     for comp in &scan.components {
         let attrs = scan.attrs_by_parent.get(&comp.id);
         let designator = attrs
@@ -406,7 +471,7 @@ pub fn parse_jlc_board(streams: &[&str]) -> Option<Value> {
             .and_then(|m| m.get("Footprint"))
             .map(|s| s.trim().to_lowercase())
             .unwrap_or_default();
-        let fp = scan.footprints.get(&footprint_uuid);
+        let fp = footprints.get(&footprint_uuid);
         let fp_title = fp.map(|f| f.title.clone()).unwrap_or_default();
         let (mut width, mut depth, height_mm) = {
             let (w, d, h) = package_size(&fp_title, "", "");
@@ -420,10 +485,27 @@ pub fn parse_jlc_board(streams: &[&str]) -> Option<Value> {
                 let mut min_y = f64::INFINITY;
                 let mut max_x = f64::NEG_INFINITY;
                 let mut max_y = f64::NEG_INFINITY;
+                budget = budget.checked_sub(footprint.pads.len())?;
+                let mirror = if comp.layer_id == 2 { -1. } else { 1. };
+                let (s, c) = comp.angle.to_radians().sin_cos();
                 for pad in &footprint.pads {
-                    let (hw, hh) =
-                        rotated_aabb_half(pad.width * UNIT_MM, pad.height * UNIT_MM, pad.relative_angle);
-                    let cx = pad.center_x * UNIT_MM;
+                    let x = pad.center_x * mirror;
+                    let y = pad.center_y;
+                    scan.pads.push([
+                        comp.x + x * c - y * s,
+                        comp.y + x * s + y * c,
+                        pad.width,
+                        pad.height,
+                        comp.angle + mirror * pad.relative_angle,
+                        pad.hole,
+                        comp.layer_id as f64,
+                    ]);
+                    let (hw, hh) = rotated_aabb_half(
+                        pad.width * UNIT_MM,
+                        pad.height * UNIT_MM,
+                        pad.relative_angle,
+                    );
+                    let cx = x * UNIT_MM;
                     let cy = pad.center_y * UNIT_MM;
                     min_x = min_x.min(cx - hw);
                     max_x = max_x.max(cx + hw);
@@ -459,7 +541,27 @@ pub fn parse_jlc_board(streams: &[&str]) -> Option<Value> {
             package: fp_title,
         });
     }
-    builder.build().map(|model| model.to_value())
+    let (model, [x, y]) = builder.build_with_origin(true)?;
+    let mm = |n: f64| (n * UNIT_MM * 1000.).round() / 1000.;
+    for p in &mut scan.pads {
+        p[0] = mm(p[0]) - x;
+        p[1] = mm(p[1]) - y;
+        for i in [2, 3, 5] {
+            p[i] = mm(p[i]);
+        }
+    }
+    for t in &mut scan.traces {
+        for i in [0, 2] {
+            t[i] = mm(t[i]) - x;
+            t[i + 1] = mm(t[i + 1]) - y;
+        }
+        t[4] = mm(t[4]);
+    }
+    let mut value = model.to_value();
+    value["name"] = scan.title.into();
+    value["pads"] = serde_json::json!(scan.pads);
+    value["traces"] = serde_json::json!(scan.traces);
+    Some(value)
 }
 
 #[cfg(test)]
@@ -511,13 +613,26 @@ mod tests {
         .join("\n");
         let model = parse_jlc_board(&[wire.as_str()]).expect("board model");
         assert_eq!(model["unit"], "mm");
-        assert_eq!(model["board"]["width"], 30.0);
-        assert_eq!(model["board"]["height"], 20.0);
+        assert_eq!(model["board"]["width"], 76.2);
+        assert_eq!(model["board"]["height"], 50.8);
         assert_eq!(model["components"][0]["designator"], "R1");
-        // 焊盘中心偏移 1 mm，旋转后沿源坐标 Y 轴移动。
-        assert_eq!(model["components"][0]["x"], 10.0);
-        assert_eq!(model["components"][0]["y"], 9.0);
+        // 焊盘中心偏移 2.54 mm，旋转后沿源坐标 Y 轴移动。
+        assert_eq!(model["components"][0]["x"], 25.4);
+        assert_eq!(model["components"][0]["y"], 27.94);
         assert!(model["components"][0]["width"].as_f64().unwrap() > 2.0);
+    }
+
+    #[test]
+    fn separate_boards_and_continuous_path() {
+        let stream = r#"{"type":"DOCHEAD"}||{"docType":"PCB"}|
+{"type":"META"}||{"title":"A"}|
+{"type":"POLY"}||{"layerId":11,"path":[0,0,"L",1000,0,1000,500,0,500,0,0]}|
+{"type":"DOCHEAD"}||{"docType":"PCB"}|
+{"type":"META"}||{"title":"B"}|
+{"type":"POLY"}||{"layerId":11,"path":["R",0,0,1000,1000]}|"#;
+        let model=parse_jlc_board(&[stream]).unwrap();
+        assert_eq!(model["board"]["height"],12.7);
+        assert_eq!(model["other_boards"][0]["name"],"B");
     }
 
     #[test]
@@ -532,7 +647,7 @@ mod tests {
             );
         let model = parse_jlc_board(&[pcb.as_str()]).expect("board model");
         assert!(model["board"]["outline"].as_array().unwrap().len() >= 6);
-        assert!((model["board"]["width"].as_f64().unwrap() - 10.4142).abs() < 0.05);
-        assert!((model["board"]["height"].as_f64().unwrap() - 10.0).abs() < 0.05);
+        assert!((model["board"]["width"].as_f64().unwrap() - 26.452).abs() < 0.05);
+        assert!((model["board"]["height"].as_f64().unwrap() - 25.4).abs() < 0.05);
     }
 }

@@ -3,7 +3,7 @@
 use crate::api_types::{Category, CategoryCreate, CategoryPatch};
 use crate::error::AppError;
 use crate::repo::is_unique_violation;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, PgConnection, PgPool};
 
 /// categories 表的行（含聚合出来的 part_count）。
 #[derive(Debug, Clone, FromRow)]
@@ -30,20 +30,20 @@ const CATEGORY_LIST_SQL: &str = "SELECT c.id, c.name, c.sort_order, COUNT(p.id) 
      GROUP BY c.id ORDER BY c.sort_order ASC, c.id ASC";
 
 /// 列出全部分类（含每个分类的物料数），按 sort_order, id 排序。
-pub async fn list_categories(conn: &mut SqliteConnection) -> Result<Vec<Category>, AppError> {
+pub async fn list_categories(conn: &mut PgConnection) -> Result<Vec<Category>, AppError> {
     let rows: Vec<CategoryRow> = sqlx::query_as(CATEGORY_LIST_SQL).fetch_all(&mut *conn).await?;
     Ok(rows.into_iter().map(Category::from).collect())
 }
 
 /// 读取单个分类（含物料数）；不存在返回 None。
 pub async fn get_category(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: i64,
 ) -> Result<Option<Category>, AppError> {
     let row: Option<CategoryRow> = sqlx::query_as(
         "SELECT c.id, c.name, c.sort_order, COUNT(p.id) AS part_count \
          FROM categories c LEFT JOIN parts p ON p.category_id = c.id AND p.in_library = 1 \
-         WHERE c.id = ? GROUP BY c.id",
+         WHERE c.id = $1 GROUP BY c.id",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -53,10 +53,10 @@ pub async fn get_category(
 
 /// 按名称精确查找分类 id。
 pub async fn find_id_by_name(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     name: &str,
 ) -> Result<Option<i64>, AppError> {
-    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE name = ?")
+    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE name = $1")
         .bind(name)
         .fetch_optional(&mut *conn)
         .await?;
@@ -65,12 +65,12 @@ pub async fn find_id_by_name(
 
 /// 查找除 `exclude_id` 之外的同名分类 id（用于改名时的重名校验）。
 async fn find_other_id_by_name(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     name: &str,
     exclude_id: i64,
 ) -> Result<Option<i64>, AppError> {
     let id: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM categories WHERE name = ? AND id <> ?")
+        sqlx::query_scalar("SELECT id FROM categories WHERE name = $1 AND id <> $2")
             .bind(name)
             .bind(exclude_id)
             .fetch_optional(&mut *conn)
@@ -79,8 +79,8 @@ async fn find_other_id_by_name(
 }
 
 /// 确保分类存在，否则返回 404 `CATEGORY_NOT_FOUND`。
-pub async fn ensure_exists(conn: &mut SqliteConnection, id: i64) -> Result<(), AppError> {
-    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE id = ?")
+pub async fn ensure_exists(conn: &mut PgConnection, id: i64) -> Result<(), AppError> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -115,7 +115,7 @@ fn validate_name(raw: &str) -> Result<String, AppError> {
 
 /// 新建分类：name trim 非空且唯一；sort_order 缺省取当前最大值 + 10。
 pub async fn create_category(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: &CategoryCreate,
 ) -> Result<Category, AppError> {
     let name = validate_name(&input.name)?;
@@ -127,27 +127,29 @@ pub async fn create_category(
         Some(s) => s,
         None => {
             let next: i64 =
-                sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), 0) + 10 FROM categories")
+                sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), 0)::bigint + 10 FROM categories")
                     .fetch_one(&mut *tx)
                     .await?;
             next as i32
         }
     };
-    let res = sqlx::query("INSERT INTO categories (name, sort_order) VALUES (?, ?)")
+    let res = sqlx::query_scalar::<_, i64>("INSERT INTO categories (name, sort_order) VALUES ($1, $2) RETURNING id")
         .bind(&name)
         .bind(sort_order)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await;
     let res = match res {
         Ok(r) => r,
         Err(err) if is_unique_violation(&err) => {
+            tx.rollback().await?;
+            let mut tx = pool.acquire().await?;
             // 并发插入同名分类：尽量查出已有 id 返回 409
             let existing = find_id_by_name(&mut tx, &name).await?.unwrap_or(0);
             return Err(name_exists_error(&name, existing));
         }
         Err(err) => return Err(AppError::from(err)),
     };
-    let id = res.last_insert_rowid();
+    let id = res;
     tx.commit().await?;
     let mut conn = pool.acquire().await?;
     let cat = get_category(&mut conn, id)
@@ -158,12 +160,12 @@ pub async fn create_category(
 
 /// 修改分类（name / sort_order 均可选）。
 pub async fn update_category(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: i64,
     input: &CategoryPatch,
 ) -> Result<Category, AppError> {
     let mut tx = pool.begin().await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE id = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -178,13 +180,15 @@ pub async fn update_category(
         if let Some(other) = find_other_id_by_name(&mut tx, &name, id).await? {
             return Err(name_exists_error(&name, other));
         }
-        let res = sqlx::query("UPDATE categories SET name = ? WHERE id = ?")
+        let res = sqlx::query("UPDATE categories SET name = $1 WHERE id = $2")
             .bind(&name)
             .bind(id)
             .execute(&mut *tx)
             .await;
         if let Err(err) = res {
             if is_unique_violation(&err) {
+                tx.rollback().await?;
+                let mut tx = pool.acquire().await?;
                 let other = find_other_id_by_name(&mut tx, &name, id).await?.unwrap_or(0);
                 return Err(name_exists_error(&name, other));
             }
@@ -192,7 +196,7 @@ pub async fn update_category(
         }
     }
     if let Some(sort_order) = input.sort_order {
-        sqlx::query("UPDATE categories SET sort_order = ? WHERE id = ?")
+        sqlx::query("UPDATE categories SET sort_order = $1 WHERE id = $2")
             .bind(sort_order)
             .bind(id)
             .execute(&mut *tx)
@@ -206,9 +210,9 @@ pub async fn update_category(
 }
 
 /// 删除分类：仍有物料引用时返回 409 `CATEGORY_IN_USE`；否则 204。
-pub async fn delete_category(pool: &SqlitePool, id: i64) -> Result<(), AppError> {
+pub async fn delete_category(pool: &PgPool, id: i64) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE id = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -218,7 +222,7 @@ pub async fn delete_category(pool: &SqlitePool, id: i64) -> Result<(), AppError>
             format!("分类不存在：{id}"),
         ));
     }
-    let part_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parts WHERE category_id = ?")
+    let part_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parts WHERE category_id = $1")
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
@@ -229,7 +233,7 @@ pub async fn delete_category(pool: &SqlitePool, id: i64) -> Result<(), AppError>
         )
         .with_details(serde_json::json!({ "part_count": part_count })));
     }
-    sqlx::query("DELETE FROM categories WHERE id = ?")
+    sqlx::query("DELETE FROM categories WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;

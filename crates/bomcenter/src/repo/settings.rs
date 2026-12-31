@@ -8,7 +8,7 @@
 use crate::api_types::{SettingsPatch, SettingsResponse};
 use crate::error::AppError;
 use crate::util::now_iso;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 
 pub const DEFAULT_SITE_NAME: &str = "BOM 配件库";
 pub const KEY_SITE_NAME: &str = "site_name";
@@ -27,10 +27,10 @@ pub fn generate_mcp_token() -> String {
 }
 
 async fn get_value_conn(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     key: &str,
 ) -> Result<Option<String>, AppError> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
         .bind(key)
         .fetch_optional(&mut *conn)
         .await?;
@@ -38,12 +38,12 @@ async fn get_value_conn(
 }
 
 async fn set_value_conn(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     key: &str,
     value: &str,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) \
+        "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
     )
     .bind(key)
@@ -55,19 +55,19 @@ async fn set_value_conn(
 }
 
 /// 读取设置值（不存在返回 None）。
-pub async fn get_value(pool: &SqlitePool, key: &str) -> Result<Option<String>, AppError> {
+pub async fn get_value(pool: &PgPool, key: &str) -> Result<Option<String>, AppError> {
     let mut conn = pool.acquire().await?;
     get_value_conn(&mut conn, key).await
 }
 
 /// 写入设置值（upsert）。
-pub async fn set_value(pool: &SqlitePool, key: &str, value: &str) -> Result<(), AppError> {
+pub async fn set_value(pool: &PgPool, key: &str, value: &str) -> Result<(), AppError> {
     let mut conn = pool.acquire().await?;
     set_value_conn(&mut conn, key, value).await
 }
 
 /// 读取 MCP 运行配置：`(enabled, token)`。token 为空表示尚未生成。
-pub async fn mcp_config(pool: &SqlitePool) -> Result<(bool, String), AppError> {
+pub async fn mcp_config(pool: &PgPool) -> Result<(bool, String), AppError> {
     let mut conn = pool.acquire().await?;
     let enabled = get_value_conn(&mut conn, KEY_MCP_ENABLED)
         .await?
@@ -81,7 +81,7 @@ pub async fn mcp_config(pool: &SqlitePool) -> Result<(bool, String), AppError> {
 
 /// 组装 GET /api/settings 响应。
 pub async fn load_settings(
-    pool: &SqlitePool,
+    pool: &PgPool,
     version: &str,
 ) -> Result<SettingsResponse, AppError> {
     let mut conn = pool.acquire().await?;
@@ -107,7 +107,7 @@ pub async fn load_settings(
 
 /// PATCH /api/settings：修改站点名称与 MCP 开关。
 pub async fn patch_settings(
-    pool: &SqlitePool,
+    pool: &PgPool,
     version: &str,
     patch: &SettingsPatch,
 ) -> Result<SettingsResponse, AppError> {
@@ -135,7 +135,7 @@ pub async fn patch_settings(
 
 /// POST /api/settings/mcp-token/rotate：生成新令牌并立即生效（旧令牌失效）。
 pub async fn rotate_mcp_token(
-    pool: &SqlitePool,
+    pool: &PgPool,
     version: &str,
 ) -> Result<SettingsResponse, AppError> {
     let token = generate_mcp_token();

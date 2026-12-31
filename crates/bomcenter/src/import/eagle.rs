@@ -678,7 +678,7 @@ pub fn parse_eagle_zip(bytes: &[u8]) -> Result<EdaParsed, AppError> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| AppError::bad_request("INVALID_FILE", format!("压缩包解析失败：{e}")))?;
     let mut sch_text: Option<String> = None;
-    let mut brd_text: Option<String> = None;
+    let mut brd_texts = Vec::new();
     for index in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(index) else {
             continue;
@@ -706,8 +706,8 @@ pub fn parse_eagle_zip(bytes: &[u8]) -> Result<EdaParsed, AppError> {
         let text = decode_text(&data);
         if is_sch && sch_text.is_none() {
             sch_text = Some(text);
-        } else if is_brd && brd_text.is_none() {
-            brd_text = Some(text);
+        } else if is_brd {
+            brd_texts.push((name,text));
         }
     }
     let mut parsed = match &sch_text {
@@ -718,14 +718,22 @@ pub fn parse_eagle_zip(bytes: &[u8]) -> Result<EdaParsed, AppError> {
         },
         None => None,
     };
-    let mut pcb = match &brd_text {
-        Some(brd) => match parse_brd_xml(brd) {
-            Ok(p) => Some(p),
-            Err(err) if err.code == "NO_VALID_ROWS" => None,
+    let mut pcb = None;
+    let mut boards = Vec::new();
+    for (name,brd) in brd_texts {
+        match parse_brd_xml(&brd) {
+            Ok(mut p) => {
+                if let Some(mut model) = p.board_model.take() {
+                    model["name"] = name.into();
+                    boards.push(model);
+                }
+                pcb.get_or_insert(p);
+            }
+            Err(err) if err.code == "NO_VALID_ROWS" => (),
             Err(err) => return Err(err),
-        },
-        None => None,
-    };
+        }
+    }
+    if let Some(p) = &mut pcb {p.board_model = super::board3d::combine_boards(boards);}
     if parsed.is_none() {
         return pcb.ok_or_else(|| {
             AppError::bad_request(

@@ -6,7 +6,7 @@
 use crate::api_types::ProjectAssetMeta;
 use crate::error::AppError;
 use crate::util::now_iso;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, PgConnection, PgPool};
 
 /// 待写入的一张图片资产（来自导入暂存或测试）。
 #[derive(Debug, Clone)]
@@ -54,12 +54,12 @@ impl From<AssetMetaRow> for ProjectAssetMeta {
 
 /// 列出某工程的全部图片资产元数据（按 id 升序）。
 pub async fn list_asset_meta(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
 ) -> Result<Vec<ProjectAssetMeta>, AppError> {
     let rows: Vec<AssetMetaRow> = sqlx::query_as(
         "SELECT id, project_id, kind, name, doc_uuid, mime, width, height, byte_size, created_at \
-         FROM project_assets WHERE project_id = ? ORDER BY id ASC",
+         FROM project_assets WHERE project_id = $1 ORDER BY id ASC",
     )
     .bind(project_id)
     .fetch_all(&mut *conn)
@@ -69,13 +69,13 @@ pub async fn list_asset_meta(
 
 /// 读取某张资产的字节；不属于该工程或不存在返回 None。
 pub async fn get_asset_bytes(
-    pool: &SqlitePool,
+    pool: &PgPool,
     project_id: i64,
     asset_id: i64,
 ) -> Result<Option<(String, String, Vec<u8>)>, AppError> {
     let mut conn = pool.acquire().await?;
     let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT mime, name, data FROM project_assets WHERE id = ? AND project_id = ?",
+        "SELECT mime, name, data FROM project_assets WHERE id = $1 AND project_id = $2",
     )
     .bind(asset_id)
     .bind(project_id)
@@ -86,14 +86,14 @@ pub async fn get_asset_bytes(
 
 /// 写入一张资产（不自行提交事务）。
 pub async fn insert_asset(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
     asset: &NewAsset,
 ) -> Result<i64, AppError> {
     let byte_size = asset.data.len() as i64;
-    let res = sqlx::query(
+    let res = sqlx::query_scalar::<_, i64>(
         "INSERT INTO project_assets (project_id, kind, name, doc_uuid, mime, width, height, \
-         byte_size, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         byte_size, data, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
     )
     .bind(project_id)
     .bind(&asset.kind)
@@ -105,17 +105,17 @@ pub async fn insert_asset(
     .bind(byte_size)
     .bind(&asset.data)
     .bind(now_iso())
-    .execute(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    Ok(res.last_insert_rowid())
+    Ok(res)
 }
 
 /// 删除某工程的全部资产，返回删除条数。
 pub async fn delete_assets_for_project(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
 ) -> Result<u64, AppError> {
-    let res = sqlx::query("DELETE FROM project_assets WHERE project_id = ?")
+    let res = sqlx::query("DELETE FROM project_assets WHERE project_id = $1")
         .bind(project_id)
         .execute(&mut *conn)
         .await?;
@@ -124,12 +124,12 @@ pub async fn delete_assets_for_project(
 
 /// merge 模式：同一 doc_uuid 已存在则替换（先删后插），否则追加。
 pub async fn upsert_asset_by_doc_uuid(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     project_id: i64,
     asset: &NewAsset,
 ) -> Result<(), AppError> {
     if !asset.doc_uuid.is_empty() {
-        sqlx::query("DELETE FROM project_assets WHERE project_id = ? AND doc_uuid = ?")
+        sqlx::query("DELETE FROM project_assets WHERE project_id = $1 AND doc_uuid = $2")
             .bind(project_id)
             .bind(&asset.doc_uuid)
             .execute(&mut *conn)

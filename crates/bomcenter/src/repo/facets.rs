@@ -4,7 +4,7 @@ use crate::api_types::{
     AttributeFacet, FacetValue, FacetsResponse, ProjectRef, Stats, ValueCount,
 };
 use crate::error::AppError;
-use sqlx::{FromRow, SqliteConnection};
+use sqlx::{FromRow, PgConnection};
 use std::collections::HashMap;
 
 #[derive(Debug, FromRow)]
@@ -39,7 +39,7 @@ const FACET_VALUE_LIMIT: usize = 200;
 
 /// 按“出现次数降序、取值升序”取前 200 个非空字段取值。
 async fn top_values(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     column: &str,
 ) -> Result<Vec<ValueCount>, AppError> {
     // column 只来自本模块内部常量调用，不拼接用户输入
@@ -59,7 +59,7 @@ async fn top_values(
 }
 
 /// 组装 GET /api/facets 所需全部数据。
-pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse, AppError> {
+pub async fn build_facets(conn: &mut PgConnection) -> Result<FacetsResponse, AppError> {
     // 1) 统计
     let parts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parts WHERE in_library = 1")
         .fetch_one(&mut *conn)
@@ -77,13 +77,13 @@ pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse,
             .fetch_one(&mut *conn)
             .await?;
     let total_stock: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(stock_qty), 0) FROM parts WHERE in_library = 1")
+        sqlx::query_scalar("SELECT COALESCE(SUM(stock_qty)::bigint, 0) FROM parts WHERE in_library = 1")
             .fetch_one(&mut *conn)
             .await?;
     // 低库存/缺料物料：可用量（现有 − 已占用）<= 0 的物料数
     let low_stock_parts: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM parts p \
-         WHERE p.in_library = 1 AND (p.stock_qty - (SELECT COALESCE(SUM(bi.qty), 0) FROM bom_items bi \
+         WHERE p.in_library = 1 AND (p.stock_qty - (SELECT COALESCE(SUM(bi.qty)::bigint, 0) FROM bom_items bi \
              JOIN projects pr ON pr.id = bi.project_id \
              WHERE bi.part_id = p.id AND pr.status = 'active' AND pr.stock_consumed = 0)) <= 0",
     )
@@ -108,7 +108,7 @@ pub async fn build_facets(conn: &mut SqliteConnection) -> Result<FacetsResponse,
 
     // 4) 工程引用
     let project_rows: Vec<ProjectRefRow> =
-        sqlx::query_as("SELECT id, name FROM projects ORDER BY name COLLATE NOCASE ASC, id ASC")
+        sqlx::query_as("SELECT id, name FROM projects ORDER BY lower(name) ASC, id ASC")
             .fetch_all(&mut *conn)
             .await?;
     let projects_ref = project_rows

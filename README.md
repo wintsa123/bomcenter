@@ -3,7 +3,7 @@
   <h1>BOM 配件库</h1>
   <p><strong>管理手头的元器件，核对下一块板子还缺什么。</strong></p>
   <p>
-    <a href="VERSION"><img alt="版本 0.3.0" src="https://img.shields.io/badge/bomcenter-0.3.0-2563eb?style=flat-square" /></a>
+    <a href="VERSION"><img alt="版本 0.4.0" src="https://img.shields.io/badge/bomcenter-0.4.0-2563eb?style=flat-square" /></a>
     <a href="https://hub.docker.com/r/wintsa/bomcenter"><img alt="Docker Hub" src="https://img.shields.io/badge/Docker_Hub-wintsa%2Fbomcenter-0e7490?style=flat-square&amp;logo=docker&amp;logoColor=white" /></a>
     <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" /></a>
   </p>
@@ -27,11 +27,13 @@ BOM 配件库是一个自托管的电子元器件库存与工程管理工具。�
 
 ## 快速开始
 
-在安装了 Git 和 Docker Compose v2 的主机上运行以下命令，直接构建当前版本。已有仓库副本时，从项目根目录执行最后一行即可。
+在安装了 Git 和 Docker Compose v2 的主机上运行以下命令，直接构建当前版本。首次启动会创建独立的 PostgreSQL 数据卷。旧版升级请先阅读[迁移步骤](#迁移旧版数据)。
 
 ```bash
 git clone https://github.com/wintsa123/bomcenter.git
 cd bomcenter
+umask 077
+test -f docker/.env || echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" > docker/.env
 docker compose -f docker/docker-compose.yml up -d --build
 ```
 
@@ -46,7 +48,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 | 手头有什么 | 从哪里开始 | 确认后会发生什么 |
 | --- | --- | --- |
-| 实物盘点表 | 物料库 → 导入 BOM / 工程 → BOM 清单 | 合并相同物料，登记首次入库数量，保留已有库存 |
+| 盘点表或工程文件 | 物料库 → 导入 BOM / 工程 → BOM 清单或工程文件 | 只取 BOM，按确认的数量累加入库，不创建工程 |
 | 嘉立创、KiCad、Eagle、Altium 工程或设计 BOM | 工程 → 导入工程 | 生成工程明细，按库存标出缺料行 |
 | 已有工程和一批到货的元件 | 工程 → BOM 入库，或物料库 → 导入 BOM / 工程 → 已有工程 | 勾选实际到货的物料，逐项填数量或按套数填充 |
 | 已装配的板子 | 工程详情 → 装配扣减库存 | 扣减实物库存、写入流水并锁定 BOM，可撤销 |
@@ -58,7 +60,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 ### 导入 BOM（CSV / Excel）
 
-物料库右上角「导入 BOM / 工程」可以选择 BOM 清单或已有工程。清单按数量合并入库，不生成工程。已有工程可勾选物料、修改实物数量或按套数填充。已入库物料的数量保持不变。
+物料库支持上传清单、工程文件或选择已有工程。输入套数自动填充每项数量，也可单独填写。留空、填 0 或取消勾选都会跳过该项。工程明细行可点「入库」单独补货。库存降到 0 后自动移出物料库，工程引用和流水保留。
 
 工程页右上角「导入工程」打开三步向导。
 
@@ -80,7 +82,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 - **不支持 `.eprj2` / `.eprj`（SQLite 格式）**：请先在嘉立创 EDA 中导出为 `.epro2` 再上传。
 - 无需列映射：器件（DEVICE）与原理图页上的位号（SCH_PAGE 的 COMPONENT）会自动合并成 BOM 行；器件自带 `Description`/`tags` 中的属性会自动抽取为物料属性；分类按标签和位号自动归类。解析结果同样可以预览，再选择新建/覆盖/合并工程。
 
-### 导入 KiCad / Eagle / Altium 等 EDA 工程（0.3.0）
+### 导入 KiCad / Eagle / Altium 等 EDA 工程（0.4.0）
 
 - **KiCad**：直接上传 `.kicad_pcb`、`.kicad_sch`，或打包的 `.zip`（含原理图 + PCB）。原理图给 BOM（Reference/Value/Footprint/MPN/LCSC Part 等属性），PCB 给板框（Edge.Cuts）与元件位置/封装尺寸用于 3D 预览；`.kicad_pcb` 单独上传时用 PCB 封装生成 BOM。
 - **Eagle**：上传 `.sch`（BOM）或 `.brd`（BOM + 3D）或 `.zip`；封装名、焊盘尺寸与 layer 20 板框自动识别。
@@ -132,7 +134,8 @@ docker compose -f docker/docker-compose.yml up -d --build
 - 导入嘉立创 `.epro2` 工程时，包内的 `IMAGE/<docUuid>.webp`（原理图页、PCB 预览图）会被自动提取并随工程保存；导入向导第 2 步显示缩略图，第 3 步显示保存的图片数。
 - 工程详情页顶部显示「原理图 / PCB 预览」缩略图条，点击可全屏查看（支持左右切换、放大、下载）；没有图片的工程（CSV/Excel、旧 `.epro`）不显示该区域。
 - 图片限制：单张 ≤ 2MB、合计 ≤ 12MB、最多 30 张，超限跳过；支持 `webp`/`png`/`jpg`/`jpeg`。
-- **PCB 3D 预览（0.3.0）**：工程详情页顶部「3D 预览」按钮（工程有 PCB 数据时可用）打开 Three.js 三维视图：板框按实际外形挤出板厚（1.6mm），每个元件渲染为对应封装尺寸的方块并带旋转/顶层底层，支持正面、背面、复位，可**拖动旋转 · 滚轮缩放 · 右键平移**。数据来自导入时从 KiCad `.kicad_pcb`、Eagle `.brd`、嘉立创 `.epro2` 本地解析计算的结果，不依赖任何上传的 3D 模型或效果图。
+- 嘉立创工程没有内置图片时，根据 SCH_PAGE 的线段、符号和文字生成 SVG 预览。复杂符号可能简化。
+- **PCB 3D 预览**支持在嘉立创、KiCad、Eagle 工程包内选择不同 PCB，拖动旋转、滚轮缩放、右键平移。嘉立创模型按板框、焊盘、走线和孔位绘制，元件采用近似封装。旧版仅存单板模型的工程需要重新导入源文件才能恢复更多图页和 PCB。
 
 </details>
 
@@ -145,159 +148,53 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 ### 筛选参数速查
 
-`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`stock`（`in`/`low`/`out`/`over`/`all`）、`include_unavailable`、`in_stock`、`attr`、`sort`（含 `available`/`stock`/`reserved`）、`order`、`page`、`page_size`。0.3.0：默认只列已入库（`in_library=true`）且可用量 > 0 的物料；传 `stock=all` 或 `include_unavailable=true` 可包含可用量 ≤ 0 的物料。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
+`GET /api/parts` 支持 `q`、`category_id`、`manufacturer`、`package`、`project_id`、`used`、`unused`、`stock`（`in`/`low`/`out`/`over`/`all`）、`include_unavailable`、`in_stock`、`attr`、`sort`（含 `available`/`stock`/`reserved`）、`order`、`page`、`page_size`。0.4.0：默认只列已入库（`in_library=true`）且可用量 > 0 的物料；传 `stock=all` 或 `include_unavailable=true` 可包含可用量 ≤ 0 的物料。`attr` 的格式与运算完整说明见 [docs/API.md](docs/API.md#get-apiparts)。
 
 </details>
 
 ## 部署与维护
 
-使用预构建镜像前，请在 [Docker Hub 标签列表](https://hub.docker.com/r/wintsa/bomcenter/tags) 确认目标版本可用。源码构建和镜像部署共用容器名、端口和数据卷，选择一种方式即可。
+| 服务 | 镜像 | 持久化 |
+| --- | --- | --- |
+| 应用 | `wintsa/bomcenter:0.4.0` | `bomcenter_bomcenter-data` 保存上传暂存 |
+| 数据库 | `pgvector/pgvector:pg16` | `bomcenter_postgres-data` 保存物料、库存、工程、图片和设置 |
+
+数据库仅在 Compose 网络内开放。应用启动时启用 `vector` 和 `pg_trgm` 扩展。现有搜索仍按关键字匹配，未接入嵌入模型。自建数据库时提供 `DATABASE_URL`，提前安装这两个扩展。
+
+**Docker Hub 部署**沿用快速开始中的 `docker/.env`。请保管好密码文件，切勿重新生成后覆盖已有密码。
 
 ```bash
-# 从仓库根目录拉取固定版本
 docker compose -f docker/docker-compose.hub.yml up -d
-
-# 或者不克隆仓库，直接运行已发布的镜像
-docker run -d --name bomcenter -p 18086:8080 \
-  -v bomcenter_bomcenter-data:/data \
-  --restart unless-stopped wintsa/bomcenter:0.3.0
+curl -fsS http://localhost:18086/api/health
 ```
 
-| 服务地址 | 数据卷 | 容器用户 | 健康检查 |
-| --- | --- | --- | --- |
-| `http://<主机 IP>:18086` | `bomcenter_bomcenter-data` → `/data` | `10001:10001` | [检查本机服务](http://localhost:18086/api/health) |
+### 迁移旧版数据
 
-> [!NOTE]
-> 升级前请备份数据卷。0.3.0 会保留旧草稿并将其计入未装配用量，实物库存保持不变。MCP 客户端请将保存工具更新为 `save_bom`。
-
-<details>
-<summary><strong>本地构建、常用命令与端口配置</strong></summary>
-
-- 第一次构建会拉取 `node:22-bookworm-slim`、`rust:bookworm`、`gcr.io/distroless/cc-debian12` 并下载 npm 依赖与 Rust crates，需要几分钟；之后改代码重建会复用缓存层。运行镜像是 distroless（约 24MB，无 shell），**只拷贝编译产物**：`/app/bomcenter`（strip + LTO 的 release 二进制）与 `/app/www`（vite 构建产物，无 sourcemap），源码、依赖缓存、构建工具链都留在构建阶段，不会进入镜像。
-- 构建完成后浏览器访问：`http://<NAS IP>:18086/`（本机访问 `http://127.0.0.1:18086/`）。
-- 容器名为 `bomcenter`，镜像为 `bomcenter:0.3.0`，数据卷为 `bomcenter_bomcenter-data`（挂载到容器内 `/data`）。
-
-常用命令：
+以下命令适用于 0.3.0 的 SQLite 库和全新的 PostgreSQL 库。先按快速开始创建密码文件，保留旧容器和镜像。迁移工具用 Python 标准库只读打开备份，事务内检查表行数与实物总量。迁移失败时保留备份并启动旧容器。
 
 ```bash
-docker compose -f docker/docker-compose.yml ps                 # 查看状态（含 healthy）
-docker compose -f docker/docker-compose.yml logs -f bomcenter  # 查看日志
-curl -fsS http://127.0.0.1:18086/api/health                    # 健康检查
-docker compose -f docker/docker-compose.yml down               # 停止并删除容器（保留数据卷）
+set -eo pipefail
+dc() { docker compose -f docker/docker-compose.yml "$@"; }
+dc build bomcenter
+dc up -d --wait db
+dc run --rm --no-deps bomcenter --migrate-only
+docker stop bomcenter
+backup=$(mktemp -d)
+docker cp bomcenter:/data/. "$backup/"
+python3 scripts/migrate-sqlite.py "$backup/bomcenter.db" | dc exec -T db psql -X -q -U bomcenter -d bomcenter
+dc up -d --wait
 ```
 
-> 默认构建参数已经为国内网络配置：npm 使用 `https://registry.npmmirror.com`（与 `web/package-lock.json` 中 `resolved` 一致），crates 走官方 `crates.io`。如需更换镜像源，可在 `docker/docker-compose.yml` 的 `build.args` 中设置 `NPM_REGISTRY` / `CARGO_REGISTRY`（见 [Dockerfile 构建参数](#dockerfile-构建参数)）。
-
-### 修改端口
-
-默认把宿主机 `18086` 映射到容器 `8080`（容器内由 `BOM_BIND=0.0.0.0:8080` 决定，不建议改）。改端口只改 Compose 里 `ports` 的**左侧**：
-
-```yaml
-ports:
-  - "8088:8080"
-```
-
-然后重新执行 `docker compose -f docker/docker-compose.yml up -d`。如果宿主机开了防火墙 / 安全组，请放行对应端口。
-
-</details>
-
-<details>
-<summary><strong>数据卷、备份与恢复</strong></summary>
-
-### 数据卷与持久化
-
-容器内的 `/data` 是唯一的持久化目录（命名卷 `bomcenter-data`，实际卷名为 `bomcenter_bomcenter-data`）：
-
-```
-/data
-├── bomcenter.db        # SQLite 主库（WAL 模式）
-├── bomcenter.db-wal    # WAL 日志（运行时）
-├── bomcenter.db-shm    # 共享内存索引（运行时）
-└── staging/            # 导入上传的暂存文件（按 token 保存，过期自动清理）
-```
-
-- 升级镜像、重建容器不会丢数据（卷独立于容器）。
-- 只有执行 `docker compose ... down -v` 或手工 `docker volume rm` 才会删除数据。
-- 如果拒绝使用命名卷而改用绑定挂载（`./data:/data`），请先 `chown -R 10001:10001 ./data`——容器以 UID/GID 10001 的非 root 用户运行。
-
-**备份**（推荐先停容器，保证 SQLite 的 db / wal / shm 一致）。
-
-运行镜像是 distroless，**没有 shell 和 `tar`**，所以备份/恢复用一次性容器（`busybox`，也可以用 `alpine`）挂载同一个数据卷来操作：
+### 数据备份与离线部署
 
 ```bash
-# 记下实际卷名（默认 bomcenter_bomcenter-data）
-docker compose -f docker/docker-compose.yml config | grep -A2 'bomcenter-data'
-
-docker compose -f docker/docker-compose.yml stop bomcenter
-docker run --rm \
-  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
-  busybox tar czf /backup/bomcenter-backup-$(date +%F).tgz -C /data .
-docker compose -f docker/docker-compose.yml start bomcenter
+umask 077
+docker compose -f docker/docker-compose.yml exec -T db pg_dump -U bomcenter -Fc bomcenter > bomcenter.dump
 ```
 
-**恢复前务必另存当前数据卷。** 下列操作会清空卷中现有内容，请先替换备份文件名并确认备份可用。
+恢复到空库时用 `pg_restore -U bomcenter -d bomcenter --exit-on-error` 读取备份。备份包含设置中的令牌，请限制文件权限。不要使用 `down -v` 卸载需要保留数据的实例。
 
-```bash
-docker compose -f docker/docker-compose.yml stop bomcenter
-docker run --rm \
-  -v bomcenter_bomcenter-data:/data -v "$PWD":/backup \
-  busybox sh -c 'tar tzf /backup/bomcenter-backup-YYYY-MM-DD.tgz >/dev/null && rm -rf /data/* && tar xzf /backup/bomcenter-backup-YYYY-MM-DD.tgz -C /data && chown -R 10001:10001 /data'
-docker compose -f docker/docker-compose.yml start bomcenter
-```
-
-> 如果确实不想停容器，至少要在同一时刻把 `bomcenter.db`、`bomcenter.db-wal`、`bomcenter.db-shm` 三个文件一起拷走。只拷 `.db` 而漏掉 `-wal` 可能丢失最近的写入；本项目未提供在线 checkpoint 接口，因此仍建议停容器备份。
->
-> 不想额外拉 `busybox` 镜像时，也可以直接对卷的宿主机挂载点打包（需要 root 权限）：`MP=$(docker volume inspect -f '{{.Mountpoint}}' bomcenter_bomcenter-data)`，然后 `tar czf bomcenter-backup.tgz -C "$MP" .`；恢复时反向解压到该目录并 `chown -R 10001:10001 "$MP"`。
-
-</details>
-
-<details>
-<summary><strong>离线部署</strong></summary>
-
-### 离线部署（目标机无外网 / 不能现场构建）
-
-在能构建（或已有镜像）的机器上执行：
-
-```bash
-scripts/build-docker.sh
-```
-
-脚本读取仓库根目录的 `VERSION`（当前 `0.3.0`），依次：
-
-1. `docker build -f docker/Dockerfile -t bomcenter:<VERSION> .`
-2. 把 `docker/docker-compose.deploy.yml` 复制成 `dist/docker-compose.yml`，并把 `image:` 固定为 `bomcenter:<VERSION>`
-3. 生成 `dist/README-Docker.md`（离线部署步骤速查）
-4. `docker save bomcenter:<VERSION> | gzip > dist/bomcenter-<VERSION>-image.tar.gz`（并输出 `.sha256`）
-5. 打印产物路径与大小
-
-`scripts/build-docker.sh --no-save` 只构建镜像并更新 `dist/` 里的 compose 与说明，不导出 tar.gz；`scripts/package-docker.sh` 则在不重新构建的前提下，对本地已有镜像做导出。
-
-产物目录 `dist/`：
-
-| 文件 | 说明 |
-| --- | --- |
-| `bomcenter-0.3.0-image.tar.gz` | 离线镜像 |
-| `docker-compose.yml` | 纯部署用 Compose（无 `build`，端口 18086、卷、环境变量与开发版一致） |
-| `README-Docker.md` | 离线部署速查 |
-| `bomcenter-0.3.0-image.tar.gz.sha256` | 校验和 |
-
-把 `dist/` 拷到目标机后：
-
-```bash
-docker load -i bomcenter-0.3.0-image.tar.gz
-docker compose -f docker-compose.yml up -d
-```
-
-升级同理：导入新镜像 tar 后 `docker compose -f docker-compose.yml up -d`（数据卷保留，数据库迁移在启动时自动执行）。
-
-目标机要在线部署纯镜像（不从源码构建）也可以直接使用仓库里的 `docker/docker-compose.deploy.yml`：
-
-```bash
-docker load -i bomcenter-0.3.0-image.tar.gz
-docker compose -f docker/docker-compose.deploy.yml up -d
-```
-
-</details>
+运行 `scripts/build-docker.sh` 可生成离线包。将 `dist/` 中的镜像压缩包、校验文件、Compose 和说明复制到目标机，按说明导入应用和数据库镜像。请单独管理目标机的 `.env`。
 
 <details>
 <summary><strong>环境变量、健康检查、日志与升级</strong></summary>
@@ -307,15 +204,15 @@ docker compose -f docker/docker-compose.deploy.yml up -d
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `BOM_BIND` | `127.0.0.1:8787` | TCP 监听地址。Docker 镜像固定设为 `0.0.0.0:8080`，Compose 映射到宿主机 `18086` |
-| `BOM_DATA_DIR` | `data`（本地）/ `/data`（Docker） | 数据目录：`bomcenter.db` 与 `staging/` |
+| `BOM_DATA_DIR` | `data`（本地）/ `/data`（Docker） | 导入暂存目录 |
 | `BOM_WEB_DIR` | `web/dist`（本地）/ `/app/www`（Docker） | 前端构建产物目录 |
 | `BOM_LOG` | `info,bomcenter=info,tower_http=info` | `tracing_subscriber` 的 EnvFilter 过滤串（如 `debug`、`info,bomcenter=debug`）。**设置了 `RUST_LOG` 时以 `RUST_LOG` 为准** |
 | `BOM_MAX_UPLOAD_MB` | `32` | 单次上传文件大小上限（MB），非正数或非法值回退默认值 |
 | `BOM_STAGING_TTL_SECS` | `86400` | 导入暂存文件保留秒数（24 小时），非法值回退默认值 |
-| `BOM_IMAGE_FETCH` | `1`（默认，开启）/`0`（关闭外网抓取） | 0.3.0：是否允许从 LCSC/JLCPCB 抓取物料图片（离线/内网环境可关闭） |
-| `BOM_KICAD_CLI` | 可选的 `kicad-cli` 路径；`off`/`false` 禁用 | 0.3.0：外部 KiCad 11+ 命令行转换器（OrCAD/PADS/DipTrace/CADSTAR/LTspice 等格式）；未设置时依次查找 `/opt/kicad/bin`、`/usr/bin`、`/usr/local/bin` 与 PATH |
+| `BOM_IMAGE_FETCH` | `1`（默认，开启）/`0`（关闭外网抓取） | 0.4.0：是否允许从 LCSC/JLCPCB 抓取物料图片（离线/内网环境可关闭） |
+| `BOM_KICAD_CLI` | 可选的 `kicad-cli` 路径；`off`/`false` 禁用 | 0.4.0：外部 KiCad 11+ 命令行转换器（OrCAD/PADS/DipTrace/CADSTAR/LTspice 等格式）；未设置时依次查找 `/opt/kicad/bin`、`/usr/bin`、`/usr/local/bin` 与 PATH |
 | `BOM_BASE_PATH` | 空 | 部署在子路径时的网关前缀（如 `/app/bomcenter`），Docker 默认留空 |
-| `BOM_VERSION` | 编译时的 crate 版本（`0.3.0`） | `/api/health` 返回的 `version` 字段 |
+| `BOM_VERSION` | 编译时的 crate 版本（`0.4.0`） | `/api/health` 返回的 `version` 字段 |
 | `BOM_SOCKET` | 未设置 | 设置后改为只监听 Unix Socket（供网关转发）；Docker 不使用 |
 | `BOM_HEALTHCHECK_ADDR` | 未设置 | 仅 `--healthcheck` 使用：覆盖探测地址（`host:port`）；默认取 `BOM_BIND` 的端口并走 `127.0.0.1` |
 | `TZ` | `Asia/Shanghai`（Compose 中设置） | 仅影响日志时间等本地时间显示；distroless 镜像自带 `zoneinfo`（`/usr/share/zoneinfo`） |
@@ -324,7 +221,7 @@ Compose 文件里已写入 `BOM_BIND=0.0.0.0:8080`、`BOM_DATA_DIR=/data`、`BOM
 
 ### 健康检查
 
-- `GET /api/health` 返回 `{"status":"ok","version":"0.3.0","time":"<RFC3339>"}`。
+- `GET /api/health` 返回 `{"status":"ok","version":"0.4.0","time":"<RFC3339>"}`。
 - 镜像内置 `HEALTHCHECK`：每 30 秒执行 `/app/bomcenter --healthcheck`（向 `BOM_BIND` 的端口发 `GET /api/health`，2xx 退出 0），超时 5 秒，启动宽限 10 秒，连续 3 次失败标记 unhealthy。运行镜像里没有 `curl` / `sh`，探活由二进制自己完成。
 - `docker compose -f docker/docker-compose.yml ps` 的 STATUS 列会显示 `healthy`；注意健康检查访问的是容器内 8080，改映射端口不影响它。
 - 手工探活也可以在宿主机做：`curl -fsS http://127.0.0.1:18086/api/health`。
@@ -374,10 +271,9 @@ docker compose -f docker/docker-compose.yml logs -f --tail 200 bomcenter
 /data                    空数据目录（属主 UID/GID 10001，命名卷首次挂载时继承）
 ```
 
-- 本次构建的 0.3.0 镜像约 38.7 MB，离线压缩包约 15 MB（Linux amd64）。
 - 容器内**没有 shell / curl / 包管理器**：`docker exec -it bomcenter sh` 不可用，排错请看 `docker logs`，健康检查用二进制自带的 `--healthcheck`（见[健康检查](#健康检查)）。
 - 容器以 **UID/GID 10001** 运行（distroless 的 `/etc/passwd` 里没有该用户，直接用数字 UID）；已有数据卷里的文件属主就是 10001，所以从 0.2.0 升级不需要改卷权限。
-- 若需要自行验证镜像里没有源码：`docker export $(docker create bomcenter:0.3.0) | tar -t | grep -E '\.(rs|ts|tsx|map|toml|lock)$'`（应无输出）。
+- 若需要自行验证镜像里没有源码：`docker export $(docker create bomcenter:0.4.0) | tar -t | grep -E '\.(rs|ts|tsx|map|toml|lock)$'`（应无输出）。
 
 </details>
 
@@ -394,7 +290,7 @@ docker compose -f docker/docker-compose.yml down
 docker compose -f docker/docker-compose.yml down -v
 
 # 删除镜像
-docker image rm bomcenter:0.3.0
+docker image rm bomcenter:0.4.0
 ```
 
 </details>
@@ -411,10 +307,12 @@ docker image rm bomcenter:0.3.0
 
 ## 开发与文档
 
-后端使用 Rust、axum、SQLx 和 SQLite。前端使用 React、TypeScript、Ant Design 和 Vite，静态资源由同一个服务托管。
+本地开发需配置 `DATABASE_URL`。运行测试请设置独立的 `TEST_DATABASE_URL`，每个集成测试会创建独立 schema，完成后可销毁测试库。
+
+后端使用 Rust、axum、SQLx 和 PostgreSQL。前端使用 React、TypeScript、Ant Design 和 Vite，静态资源由同一个服务托管。
 
 - [docs/API.md](docs/API.md) — HTTP API：端点、参数、请求/响应结构、错误码与 curl 示例
-- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — SQLite 表结构、内置分类/属性、去重键、BOM 合并语义、读模型
+- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — PostgreSQL 表结构、内置分类/属性、去重键、BOM 合并语义、读模型
 - [docs/IMPORT_FORMATS.md](docs/IMPORT_FORMATS.md) — CSV / Excel / 嘉立创工程格式、字段映射、警告码与限制
 - [docs/MCP.md](docs/MCP.md) — MCP 接口：端点、鉴权、协议、9 个工具的参数与返回、客户端配置、Prompt 模板
 
@@ -423,13 +321,10 @@ docker image rm bomcenter:0.3.0
 
 ```
 bomcenter/
-├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.3.0）
+├── Cargo.toml / Cargo.lock / VERSION   # Rust workspace、依赖锁、版本号（0.4.0）
 ├── crates/bomcenter/
 │   ├── Cargo.toml
-│   ├── migrations/0001_init.sql        # 基础表结构（启动时自动迁移）
-│   ├── migrations/0002_stock_mcp_assets.sql  # 0.2.0：库存流水、工程状态、设置、工程图片资产
-│   ├── migrations/0003_library_images_3d.sql # 入库标记、图片与 PCB 模型
-│   ├── migrations/0004_unify_projects.sql    # 统一工程状态
+│   ├── migrations/0001_postgres.sql    # PostgreSQL 初始表结构
 │   ├── src/                            # api_types / config / db / domain / import / mcp / repo / routes / static_files ...
 │   └── tests/                          # 集成测试
 ├── web/                                # React 前端（Vite，构建到 web/dist）
@@ -437,7 +332,7 @@ bomcenter/
 │   ├── Dockerfile                      # 多阶段构建：web -> server -> runtime（distroless，只拷贝编译产物）
 │   ├── docker-compose.yml              # 开发/自建镜像（build + 端口 + 卷）
 │   ├── docker-compose.deploy.yml       # 纯部署（无 build，供离线 docker load 后使用）
-│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.3.0）
+│   └── docker-compose.hub.yml          # 直接拉取 Docker Hub 镜像（wintsa/bomcenter:0.4.0）
 ├── scripts/
 │   ├── build-web.sh                    # npm ci + npm run build
 │   ├── build-server.sh                 # cargo build --release --locked -p bomcenter

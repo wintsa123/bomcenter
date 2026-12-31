@@ -820,7 +820,7 @@ fn circle_from_3_points(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<(f64, f
 #[derive(Debug, Default)]
 struct ProjectArchive {
     sch_texts: Vec<(String, String)>,
-    pcb_text: Option<String>,
+    pcb_texts: Vec<(String,String)>,
 }
 
 fn read_zip_texts(bytes: &[u8]) -> Result<ProjectArchive, AppError> {
@@ -854,8 +854,8 @@ fn read_zip_texts(bytes: &[u8]) -> Result<ProjectArchive, AppError> {
         let text = decode_text(&data);
         if is_sch {
             out.sch_texts.push((name, text));
-        } else if out.pcb_text.is_none() {
-            out.pcb_text = Some(text);
+        } else {
+            out.pcb_texts.push((name,text));
         }
     }
     Ok(out)
@@ -866,13 +866,16 @@ fn parse_zip(bytes: &[u8]) -> Result<EdaParsed, AppError> {
     let mut warnings: Vec<ImportWarning> = Vec::new();
 
     // PCB 3D 模型（单独解析，即使 BOM 来自原理图也要带上）
-    let mut board_model = None;
+    let mut boards = Vec::new();
     let mut pcb_bom: Option<EdaParsed> = None;
-    if let Some(pcb) = &archive.pcb_text {
+    for (name,pcb) in &archive.pcb_texts {
         match parse_kicad_pcb(pcb) {
             Ok(parsed) => {
-                board_model = parsed.board_model.clone();
-                pcb_bom = Some(parsed);
+                if let Some(mut model) = parsed.board_model.clone() {
+                    model["name"] = name.clone().into();
+                    boards.push(model);
+                }
+                pcb_bom.get_or_insert(parsed);
             }
             Err(err) => {
                 warnings.push(crate::import::warning(
@@ -914,10 +917,11 @@ fn parse_zip(bytes: &[u8]) -> Result<EdaParsed, AppError> {
 
     if sch_ok {
         let mut parsed = finalize(sch_candidates, warnings);
-        parsed.board_model = board_model;
+        parsed.board_model = super::board3d::combine_boards(boards);
         return Ok(parsed);
     }
     if let Some(mut pcb) = pcb_bom {
+        pcb.board_model = super::board3d::combine_boards(boards);
         pcb.warnings.extend(warnings);
         return Ok(pcb);
     }
