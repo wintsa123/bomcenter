@@ -13,6 +13,7 @@ read_password() {
   sed -n 's/^POSTGRES_PASSWORD=//p' "$1"
 }
 
+run_hook install_init fresh "$TMP/fresh"
 run_hook install_callback fresh "$TMP/fresh"
 fresh_file="$TMP/fresh/etc/bomcenter-docker.env"
 fresh_password="$(read_password "$fresh_file")"
@@ -22,6 +23,7 @@ fresh_password="$(read_password "$fresh_file")"
 run_hook install_callback fresh "$TMP/fresh"
 [[ "$(read_password "$fresh_file")" == "$fresh_password" ]]
 
+run_hook upgrade_init legacy "$TMP/upgrade"
 run_hook upgrade_callback legacy "$TMP/upgrade"
 upgrade_file="$TMP/upgrade/etc/bomcenter-docker.env"
 upgrade_password="$(read_password "$upgrade_file")"

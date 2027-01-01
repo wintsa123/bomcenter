@@ -19,9 +19,10 @@ from pathlib import Path
 package = Path('bomcenter.fpk')
 with tarfile.open(package, 'r:gz') as archive:
     names = set(archive.getnames())
-    assert {'manifest', 'META-INF/checksums.json', 'META-INF/signature.json', 'app.tgz', 'cmd/ensure-db-env', 'cmd/install_callback', 'cmd/upgrade_callback'} <= names
+    assert {'manifest', 'META-INF/checksums.json', 'META-INF/signature.json', 'app.tgz', 'cmd/ensure-db-env', 'cmd/install_init', 'cmd/install_callback', 'cmd/upgrade_init', 'cmd/upgrade_callback'} <= names
     manifest = archive.extractfile('manifest').read().decode()
-    assert __import__('re').search(r'^version\s*=\s*0.5.1$', manifest, __import__('re').M)
+    expected = __import__('re').search(r'^version\s*=\s*(.+)$', Path('../fpk/manifest').read_text(), __import__('re').M).group(1).strip()
+    assert __import__('re').search(r'^version\s*=\s*' + __import__('re').escape(expected) + r'$', manifest, __import__('re').M)
     app = tarfile.open(fileobj=io.BytesIO(archive.extractfile('app.tgz').read()), mode='r:gz')
     app_names = set(app.getnames())
     assert {'docker/docker-compose.yaml', 'ui/config'} <= app_names
