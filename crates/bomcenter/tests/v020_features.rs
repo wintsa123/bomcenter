@@ -129,7 +129,7 @@ impl TestApp {
             .expect("至少有一个分类")
     }
 
-    /// 新建物料并返回 `Part` JSON（带库存三数）。
+    /// 新建物料并返回 `Part` JSON（带现有库存）。
     async fn create_part(&self, value: &str, package: &str, stock_qty: i64) -> Value {
         let cat = self.category_id("电阻").await;
         let r = self
@@ -432,7 +432,7 @@ async fn stock_update_movements_and_validation() {
     assert_eq!(items[0]["kind"], "set");
     assert_eq!(num(&items[0]["delta"]), -45);
 
-    // 再次读取物料，库存三数一致。
+    // 再次读取物料，现有库存一致。
     let p = t.get_json(&format!("/api/parts/{id}")).await;
     assert_eq!(num(&p["stock_qty"]), 55);
     assert_eq!(num(&p["reserved_qty"]), 0);
@@ -447,13 +447,10 @@ async fn stock_update_movements_and_validation() {
 async fn stock_filters_and_sorting() {
     let t = setup().await;
 
-    // A：充足（stock 100，无占用）
     let a = t.create_part("A-10kΩ", "0603", 100).await;
-    // B：超占（stock 10，active 工程占用 15 → available -5）
     let b = t.create_part("B-10kΩ", "0603", 10).await;
     // C：缺货（stock 0）
     let c = t.create_part("C-10kΩ", "0603", 0).await;
-    // D：占满（stock 20，active 工程占用 20 → available 0，stock > 0）
     let d = t.create_part("D-10kΩ", "0603", 20).await;
 
     let pa = t.create_project("工程A", None).await;
@@ -463,17 +460,15 @@ async fn stock_filters_and_sorting() {
     let pd_id = num(&pd["id"]);
     t.add_item(pd_id, num(&d["id"]), 20, "R2").await;
 
-    // 物料接口返回占用与可用量。
     let bj = t.get_json(&format!("/api/parts/{}", num(&b["id"]))).await;
     assert_eq!(num(&bj["stock_qty"]), 10);
-    assert_eq!(num(&bj["reserved_qty"]), 15);
-    assert_eq!(num(&bj["available_qty"]), -5);
+    assert_eq!(num(&bj["reserved_qty"]), 0);
+    assert_eq!(num(&bj["available_qty"]), 10);
     let u = &bj["usage"][0];
     assert_eq!(u["project_name"], "工程A");
     assert_eq!(u["project_status"], "active");
     assert_eq!(u["consumed"], false);
 
-    // stock=in：可用量 > 0 → A（以及其他默认分类里的物料不会出现，因为库中只有这 4 个）
     let list = t.get_json("/api/parts?stock=in&page_size=100").await;
     let ids: Vec<i64> = list["items"]
         .as_array()
@@ -481,7 +476,8 @@ async fn stock_filters_and_sorting() {
         .iter()
         .map(|p| num(&p["id"]))
         .collect();
-    assert_eq!(ids, vec![num(&a["id"])]);
+    assert_eq!(ids.len(), 3);
+    assert!([&a, &b, &d].iter().all(|p| ids.contains(&num(&p["id"]))));
     assert!(list["items"]
         .as_array()
         .unwrap()
@@ -498,18 +494,14 @@ async fn stock_filters_and_sorting() {
         .collect();
     assert_eq!(ids2, ids);
 
-    // stock=low：可用量 <= 0 且现有库存 > 0 → B、D（B 同时属于 over，low 是「需要补货」的超集）
     let list = t.get_json("/api/parts?stock=low&page_size=100").await;
-    let mut ids: Vec<i64> = list["items"]
+    let ids: Vec<i64> = list["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|p| num(&p["id"]))
         .collect();
-    ids.sort_unstable();
-    let mut expect = vec![num(&b["id"]), num(&d["id"])];
-    expect.sort_unstable();
-    assert_eq!(ids, expect);
+    assert!(ids.is_empty());
 
     // 零库存 C 已移出物料库
     let list = t.get_json("/api/parts?stock=out&page_size=100").await;
@@ -522,7 +514,6 @@ async fn stock_filters_and_sorting() {
     assert!(ids.is_empty());
     assert_eq!(c["in_library"], false);
 
-    // stock=over：可用量 < 0 → B
     let list = t.get_json("/api/parts?stock=over&page_size=100").await;
     let ids: Vec<i64> = list["items"]
         .as_array()
@@ -530,7 +521,7 @@ async fn stock_filters_and_sorting() {
         .iter()
         .map(|p| num(&p["id"]))
         .collect();
-    assert_eq!(ids, vec![num(&b["id"])]);
+    assert!(ids.is_empty());
 
     // stock=all 表示所有库存状态（含可用量 <= 0 的物料）；不传 stock 时默认隐藏可用量 <= 0 的。
     let list = t.get_json("/api/parts?stock=all&page_size=100").await;
@@ -541,7 +532,7 @@ async fn stock_filters_and_sorting() {
     assert_status(&r, StatusCode::BAD_REQUEST, "非法 stock 参数");
 
     // 排序（带 stock=all 以包含可用量 <= 0 的物料）：
-    // available 升序 → B(-5) 最前；available 降序 → A(100) 最前。
+    // available 升序 → B(10) 最前；available 降序 → A(100) 最前。
     let list = t
         .get_json("/api/parts?stock=all&sort=available&order=asc&page_size=100")
         .await;
@@ -560,7 +551,7 @@ async fn stock_filters_and_sorting() {
         .get_json("/api/parts?stock=all&sort=stock&order=asc&page_size=100")
         .await;
     assert_eq!(num(&list["items"][0]["id"]), num(&b["id"]));
-    // 排序：reserved 降序 → D(20) 最前。
+    // 排序：reserved 兼容排序按 ID 降序 → D 最前。
     let list = t
         .get_json("/api/parts?stock=all&sort=reserved&order=desc&page_size=100")
         .await;
@@ -568,26 +559,25 @@ async fn stock_filters_and_sorting() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. 占用口径：扣减后不占、缺料统计
+// 3. 每个工程独立核对库存
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn reservation_semantics_and_shortage_counts() {
+async fn independent_project_stock_and_shortage_counts() {
     let t = setup().await;
-    let part = t.create_part("100nF", "0603", 10).await;
+    let part = t.create_part("100nF", "0603", 5).await;
     let pid = num(&part["id"]);
 
-    // 工程 A 占 4 → reserved 4 / available 6。
     let pa = t.create_project("工程A", None).await;
     let pa_id = num(&pa["id"]);
     assert_eq!(pa["status"], "active");
     assert_eq!(pa["stock_consumed"], false);
     assert_eq!(pa["consumed_at"], Value::Null);
-    t.add_item(pa_id, pid, 4, "C1").await;
+    t.add_item(pa_id, pid, 5, "C1").await;
 
     let p = t.get_json(&format!("/api/parts/{pid}")).await;
-    assert_eq!(num(&p["reserved_qty"]), 4);
-    assert_eq!(num(&p["available_qty"]), 6);
+    assert_eq!(num(&p["reserved_qty"]), 0);
+    assert_eq!(num(&p["available_qty"]), 5);
 
 
     let list = t.get_json("/api/projects").await;
@@ -599,28 +589,36 @@ async fn reservation_semantics_and_shortage_counts() {
     assert_eq!(num(&sa["shortage_count"]), 0);
     assert_eq!(num(&sa["asset_count"]), 0);
 
-    // 工程 B 也占 8：reserved 变 12，available -2；工程 A、B 都缺料。
     let pb = t.create_project("工程B", None).await;
     let pb_id = num(&pb["id"]);
-    t.add_item(pb_id, pid, 8, "C3").await;
+    t.add_item(pb_id, pid, 3, "C3").await;
     let p = t.get_json(&format!("/api/parts/{pid}")).await;
-    assert_eq!(num(&p["reserved_qty"]), 12);
-    assert_eq!(num(&p["available_qty"]), -2);
+    assert_eq!(num(&p["reserved_qty"]), 0);
+    assert_eq!(num(&p["available_qty"]), 5);
 
     let list = t.get_json("/api/projects").await;
     let projects = list.as_array().unwrap();
     for id in [pa_id, pb_id] {
         let s = projects.iter().find(|x| x["id"] == json!(id)).unwrap();
-        assert_eq!(num(&s["shortage_count"]), 1, "工程 {id} 应缺料");
+        assert_eq!(num(&s["shortage_count"]), 0);
+        let detail = t.get_json(&format!("/api/projects/{id}")).await;
+        assert_eq!(num(&detail["items"][0]["shortage_qty"]), 0);
     }
 
     // facets stats：total_stock / low_stock_parts。
     let facets = t.get_json("/api/facets").await;
     let stats = &facets["stats"];
     assert_eq!(num(&stats["parts"]), 1);
-    assert_eq!(num(&stats["total_stock"]), 10);
-    assert_eq!(num(&stats["low_stock_parts"]), 1, "可用量 -2 <= 0");
+    assert_eq!(num(&stats["total_stock"]), 5);
+    assert_eq!(num(&stats["low_stock_parts"]), 0);
     assert_eq!(num(&stats["projects"]), 2);
+    let r = t.post(&format!("/api/projects/{pa_id}/consume"), json!({})).await;
+    assert_status(&r, StatusCode::OK, "装配工程 A");
+    for (id, missing) in [(pa_id, 0), (pb_id, 3)] {
+        let detail = t.get_json(&format!("/api/projects/{id}")).await;
+        assert_eq!(num(&detail["project"]["shortage_count"]), i64::from(missing > 0));
+        assert_eq!(num(&detail["items"][0]["shortage_qty"]), missing);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -638,11 +636,10 @@ async fn consume_unconsume_lock_and_force() {
     let item = t.add_item(proj_id, pid, 4, "C1,C2").await;
     let item_id = num(&item["id"]);
 
-    // 扣减前：reserved 4 / available 6。
     let p = t.get_json(&format!("/api/parts/{pid}")).await;
-    assert_eq!(num(&p["available_qty"]), 6);
+    assert_eq!(num(&p["available_qty"]), 10);
 
-    // 装配扣减：stock 10 → 6；工程标记已扣减；占用归零。
+    // 装配扣减：stock 10 → 6；工程标记已扣减。
     let r = t
         .post(&format!("/api/projects/{proj_id}/consume"), json!({ "note": "首件装配" }))
         .await;
@@ -658,7 +655,7 @@ async fn consume_unconsume_lock_and_force() {
 
     let p = t.get_json(&format!("/api/parts/{pid}")).await;
     assert_eq!(num(&p["stock_qty"]), 6);
-    assert_eq!(num(&p["reserved_qty"]), 0, "已扣减工程不再占用");
+    assert_eq!(num(&p["reserved_qty"]), 0);
     assert_eq!(num(&p["available_qty"]), 6);
     let usage = p["usage"].as_array().unwrap();
     assert_eq!(usage[0]["consumed"], true);
@@ -731,8 +728,8 @@ async fn consume_unconsume_lock_and_force() {
 
     let p = t.get_json(&format!("/api/parts/{pid}")).await;
     assert_eq!(num(&p["stock_qty"]), 10);
-    assert_eq!(num(&p["reserved_qty"]), 4, "撤销后恢复占用");
-    assert_eq!(num(&p["available_qty"]), 6);
+    assert_eq!(num(&p["reserved_qty"]), 0);
+    assert_eq!(num(&p["available_qty"]), 10);
 
     let mv = t.get_json(&format!("/api/parts/{pid}/stock-movements")).await;
     let items = mv["items"].as_array().unwrap();
@@ -1192,9 +1189,6 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     let token = t.enable_mcp().await;
 
     // 准备数据：
-    // - 10kΩ 0603 stock 100（无占用）
-    // - 10kΩ 0603 stock 10（另一颗，无占用，可做替代）
-    // - 100nF 0603 stock 20，被工程占 20 → available 0
     let p1 = t.create_part_mpn("10kΩ", "0603", 100, "RC0603-10K-A").await;
     let p1_id = num(&p1["id"]);
     let p2 = t.create_part_mpn("10kΩ", "0603", 10, "RC0603-10K-B").await;
@@ -1212,15 +1206,13 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     assert_eq!(num(&ov["stats"]["parts"]), 3);
     assert_eq!(num(&ov["stats"]["projects"]), 1);
     assert_eq!(num(&ov["stats"]["total_stock"]), 130);
-    assert_eq!(num(&ov["stats"]["low_stock_parts"]), 1, "100nF 被占满");
+    assert_eq!(num(&ov["stats"]["low_stock_parts"]), 0);
     assert!(ov["stock_semantics"]["available_qty"]
         .as_str()
         .unwrap()
         .contains("可用量"));
     let low = ov["low_stock_parts"].as_array().unwrap();
-    assert_eq!(low.len(), 1);
-    assert_eq!(num(&low[0]["part_id"]), p3_id);
-    assert_eq!(num(&low[0]["available_qty"]), 0);
+    assert!(low.is_empty());
 
     // search_parts：关键词 + in_stock_only。
     let res = t
@@ -1232,8 +1224,8 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     // 默认按 available 降序：100 的在前。
     assert_eq!(num(&items[0]["part_id"]), p1_id);
     assert_eq!(num(&items[0]["stock_qty"]), 100);
-    assert_eq!(num(&items[0]["reserved_qty"]), 5);
-    assert_eq!(num(&items[0]["available_qty"]), 95);
+    assert_eq!(num(&items[0]["reserved_qty"]), 0);
+    assert_eq!(num(&items[0]["available_qty"]), 100);
     assert!(items[0]["used_by"].as_array().unwrap().iter().any(|u| {
         u["project_name"] == "主控板 RevA" && u["status"] == "active" && u["consumed"] == false
     }));
@@ -1255,7 +1247,7 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     let res = t.mcp_tool(&token, "get_part", json!({ "part_id": p1_id })).await;
     assert_eq!(res["found"], true);
     assert_eq!(num(&res["part"]["part_id"]), p1_id);
-    assert_eq!(num(&res["part"]["available_qty"]), 95);
+    assert_eq!(num(&res["part"]["available_qty"]), 100);
     assert_eq!(res["part"]["used_by"][0]["project_name"], "主控板 RevA");
 
     let text = t
@@ -1280,7 +1272,6 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     assert_eq!(num(&pj["project_id"]), proj_id);
     assert_eq!(pj["status"], "active");
     assert_eq!(pj["stock_consumed"], false);
-    // 100nF 被本工程占满（available = 0，但未超占）→ 不算缺料；active 工程缺料看 available < 0。
     assert_eq!(num(&pj["shortage_count"]), 0);
 
     // get_project_bom：按名称（不区分大小写）。
@@ -1292,7 +1283,7 @@ async fn mcp_read_tools_inventory_search_part_alternatives_projects() {
     assert_eq!(lines.len(), 2);
     let c_line = lines.iter().find(|l| l["value"] == "100nF").unwrap();
     assert_eq!(num(&c_line["stock_qty"]), 20);
-    assert_eq!(num(&c_line["available_qty"]), 0);
+    assert_eq!(num(&c_line["available_qty"]), 20);
     // 0.3.0：add_item helper 将 qty=20 展开为 20 个位号 C1..C20
     assert_eq!(c_line["designators"].as_str().unwrap().split(',').count(), 20);
     assert!(c_line["designators"].as_str().unwrap().starts_with("C1,"));
@@ -1405,7 +1396,7 @@ async fn mcp_check_bom_and_save_bom() {
         .await;
     assert!(text.contains("qty"), "错误文本：{text}");
 
-    // save_bom：只匹配已有物料、不建物料、不扣库存、计入占用。
+    // save_bom：只匹配已有物料、不建物料、不扣库存。
     let before_parts = num(&t.get_json("/api/facets").await["stats"]["parts"]);
     let res = t
         .mcp_tool(
@@ -1433,10 +1424,10 @@ async fn mcp_check_bom_and_save_bom() {
     assert_eq!(shortages.len(), 1, "100nF 需求 30 > 可用 20");
     assert_eq!(num(&shortages[0]["part_id"]), p3_id);
     assert_eq!(num(&shortages[0]["required"]), 30);
-    assert_eq!(num(&shortages[0]["available_qty"]), -10);
+    assert_eq!(num(&shortages[0]["available_qty"]), 20);
     assert_eq!(num(&shortages[0]["shortage"]), 10);
 
-    // 数据库校验：工程、source_type=mcp、说明合并 note、不建新物料、库存不变、计入占用。
+    // 数据库校验：工程、source_type=mcp、说明合并 note、不建新物料、库存不变。
     let detail = t.get_json(&format!("/api/projects/{new_id}")).await;
     assert_eq!(detail["project"]["status"], "active");
     assert_eq!(detail["project"]["source_type"], "mcp");
@@ -1452,7 +1443,7 @@ async fn mcp_check_bom_and_save_bom() {
     let p1_now = t.get_json(&format!("/api/parts/{p1_id}")).await;
     assert_eq!(num(&p1_now["stock_qty"]), 100);
 
-    assert_eq!(num(&p1_now["reserved_qty"]), 12);
+    assert_eq!(num(&p1_now["reserved_qty"]), 0);
     // 重名 → isError（PROJECT_NAME_EXISTS）。
     let text = t
         .mcp_tool_err(
@@ -1481,8 +1472,8 @@ async fn mcp_check_bom_and_save_bom() {
     assert!(text.contains("project_name"), "错误文本：{text}");
 
     let p3_now = t.get_json(&format!("/api/parts/{p3_id}")).await;
-    assert_eq!(num(&p3_now["reserved_qty"]), 30);
-    assert_eq!(num(&p3_now["available_qty"]), -10);
+    assert_eq!(num(&p3_now["reserved_qty"]), 0);
+    assert_eq!(num(&p3_now["available_qty"]), 20);
 }
 
 // ---------------------------------------------------------------------------

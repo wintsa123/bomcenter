@@ -100,7 +100,7 @@ projects 1 ──── N bom_items N ──── 1 parts（同一物料可在�
 | `source_type` | TEXT | NOT NULL DEFAULT 'manual' | 来源：手工新建为 `manual`；导入时记录检测到的来源/格式（如 `csv`、`xlsx`、`jlc_epro2` 等，见 [IMPORT_FORMATS.md](IMPORT_FORMATS.md)） |
 | `source_file` | TEXT | NOT NULL DEFAULT '' | 导入时的原始文件名（手工新建为空） |
 | `status` | TEXT | NOT NULL DEFAULT 'active' | 兼容字段，迁移 0004 统一为 active |
-| `stock_consumed` | INTEGER | NOT NULL DEFAULT 0 CHECK (`stock_consumed` IN (0,1)) | 是否已装配扣减库存。为 1 时 BOM 锁定（禁止增删改行/换料/导入 replace/merge/改状态），且该工程不再占用库存。0.2.0 新增 |
+| `stock_consumed` | INTEGER | NOT NULL DEFAULT 0 CHECK (`stock_consumed` IN (0,1)) | 是否已装配扣减库存。为 1 时 BOM 锁定（禁止增删改行/换料/导入 replace/merge/改状态）。0.2.0 新增 |
 | `consumed_at` | TEXT | NULL | 最近一次装配扣减时间（ISO 8601 UTC）；未扣减为 NULL。0.2.0 新增 |
 | `board_model` | TEXT | NULL | 0.3.0 新增。PCB 3D 模型 JSON（`Board3dModel`，见 API 文档 `GET /api/projects/{id}/board3d`）；NULL 表示没有可用的 PCB 数据。导入提交时写入：`create`/`replace` 覆盖（本次无模型则清空），`merge` 仅本次有模型时更新 |
 | `created_at` / `updated_at` | TEXT | NOT NULL DEFAULT now | 每次 BOM 行增删改、工程改名/改描述都会刷新 `updated_at` |
@@ -380,7 +380,7 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 
 “空白折叠” = trim 后把连续空白折叠为一个空格再转小写。去重键在数据库上是 UNIQUE 约束。已有物料的耐压与输入冲突时，使用带 `|volts:<伏特数>` 后缀的独立键。仅按数值、封装等弱信息匹配时，缺失耐压与已知耐压分开处理。
 
-物料库通过 `library_projects` 视图查询直接引用及数值、耐压相同的工程。规格匹配忽略数值中的空白，统一微单位符号，耐压换算到伏特后比较。无有效耐压时仅显示直接引用。标签不改变 BOM 引用、库存占用或装配扣减。
+物料库通过 `library_projects` 视图查询直接引用及数值、耐压相同的工程。规格匹配忽略数值中的空白，统一微单位符号，耐压换算到伏特后比较。无有效耐压时仅显示直接引用。标签不改变 BOM 引用或装配扣减。
 
 **查找或创建（`POST /api/parts`、BOM 行 `new_part`、导入提交共用 `find_or_create_part`）：**
 
@@ -482,8 +482,7 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 - `attributes`：该物料的全部属性值，按 `(attribute_defs.sort_order, attribute_id)` 排序；每项含 `attribute_id`、`key`、`label`、`unit`、`data_type`、`value_text`、`value_num`；
 - `usage`：每个使用该物料的工程一行，按 `project_id` 升序；`qty` = 该工程中该物料所有 BOM 行数量之和（正常情况下至多一行），`designators` = 这些行位号合并去重自然排序后的字符串，`project_name` 为工程当前名称，`project_status` 为工程状态（固定为 `active`），`consumed` 表示该工程是否已扣减库存。
 - `stock_qty`：`parts.stock_qty`；
-- `reserved_qty`：已占用 = 所有 `status='active'` 且 `stock_consumed=0` 的工程中该物料 BOM 用量合计（`SUM(bom_items.qty)`，批量一次聚合查询，无 N+1）；
-- `available_qty` = `stock_qty - reserved_qty`（可为负，表示超占/缺料）。
+- `reserved_qty` 为兼容旧客户端固定返回 0，`available_qty` 等于 `stock_qty`。
 
 ### 9.2 `ProjectSummary`
 
@@ -496,7 +495,7 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 | `source_type` / `source_file` | 见 §2.5 |
 | `status` / `stock_consumed` / `consumed_at` | 见 §2.5 |
 | `asset_count` | 该工程 `project_assets` 行数（`COUNT`） |
-| `shortage_count` | 未扣减工程中全局可用量为负的 BOM 行数，已扣减时为 0 |
+| `shortage_count` | 本工程内同一物料总用量超过现有库存的 BOM 行数，已扣减时为 0 |
 | `pending_part_count` | 0.3.0：本工程 BOM 中 `in_library=0` 的不同物料数（页面「BOM 导入物料库」按钮显示的数量） |
 | `has_board_model` | 0.3.0：`projects.board_model` 是否非空（能否查看 PCB 3D） |
 
@@ -528,9 +527,8 @@ SQLx 迁移记录表（`version`、`description`、`installed_on`、`success` �
 ## 9.5 库存口径与装配扣减（0.2.0）
 
 - **现有库存** `parts.stock_qty`：手头实物数量。只能通过库存调整或装配扣减/撤销变化。
-- **已占用** `reserved_qty` = Σ（`status='active'` 且 `stock_consumed=0` 的工程中该物料的 `bom_items.qty`）。
-- **可用量** `available_qty` = `stock_qty - reserved_qty`，可为负。
-- **装配扣减**（`POST /api/projects/{id}/consume`）：仅 `active` 且未扣减工程；按物料聚合本工程 BOM 用量，事务内逐物料 `stock_qty -= 需求` 并写 `consume` 流水（同 `batch_id`），成功后 `stock_consumed=1, consumed_at=now`。`allow_negative=false` 时任一物料库存不足则整单回滚并返回 409 `INSUFFICIENT_STOCK`；`allow_negative=true` 可扣成负数。扣减后该工程不再占用库存（因为已从现有库存扣除），且 BOM 锁定。
+- 每个工程独立核对现有库存。同一物料在本工程内的用量合计超过库存时才显示缺料。保存工程不会改变库存。
+- **装配扣减**（`POST /api/projects/{id}/consume`）：仅 `active` 且未扣减工程；按物料聚合本工程 BOM 用量，事务内逐物料 `stock_qty -= 需求` 并写 `consume` 流水（同 `batch_id`），成功后 `stock_consumed=1, consumed_at=now`。`allow_negative=false` 时任一物料库存不足则整单回滚并返回 409 `INSUFFICIENT_STOCK`；`allow_negative=true` 可扣成负数。扣减后 BOM 锁定。
 - **撤销扣减**（`POST /api/projects/{id}/unconsume`）：取该工程最近一个 `consume` 批次，按批次流水反向恢复 `stock_qty` 并写 `unconsume` 流水，`stock_consumed=0, consumed_at=NULL`，BOM 解锁。
 - **缺料判定**：见 §9.2 的 `shortage_count` 与 MCP `check_bom`（[MCP.md](MCP.md)）。
 

@@ -105,8 +105,6 @@ pub async fn get_project_summary(
 }
 
 /// 统计未扣减工程的缺料行数。
-///
-/// - 未扣减工程按全局可用量是否为负判定。
 async fn fill_shortage_counts(
     conn: &mut PgConnection,
     projects: &mut [ProjectSummary],
@@ -114,30 +112,22 @@ async fn fill_shortage_counts(
     if projects.is_empty() {
         return Ok(());
     }
-    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT pr.id AS project_id, p.stock_qty AS stock_qty, \
-         (SELECT COALESCE(SUM(bi2.qty)::bigint, 0) FROM bom_items bi2 \
-          JOIN projects pr2 ON pr2.id = bi2.project_id \
-          WHERE bi2.part_id = p.id AND pr2.status = 'active' AND pr2.stock_consumed = 0) AS reserved_qty \
-         FROM projects pr \
-         JOIN bom_items bi ON bi.project_id = pr.id \
+    let ids: Vec<_> = projects.iter().filter(|p| !p.stock_consumed).map(|p| p.id).collect();
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT bi.project_id, COUNT(*) FROM bom_items bi \
          JOIN parts p ON p.id = bi.part_id \
-         WHERE pr.stock_consumed = 0",
+         WHERE bi.project_id = ANY($1) \
+         GROUP BY bi.project_id, bi.part_id, p.stock_qty HAVING SUM(bi.qty) > p.stock_qty",
     )
+    .bind(ids)
     .fetch_all(&mut *conn)
     .await?;
-    let mut counts: HashMap<i64, i64> = HashMap::new();
-    for (project_id, stock_qty, reserved_qty) in rows {
-        if stock_qty < reserved_qty {
-            *counts.entry(project_id).or_insert(0) += 1;
-        }
+    let mut counts = HashMap::<i64, i64>::new();
+    for (project_id, lines) in rows {
+        *counts.entry(project_id).or_default() += lines;
     }
-    for p in projects.iter_mut() {
-        p.shortage_count = if p.stock_consumed {
-            0
-        } else {
-            counts.get(&p.id).copied().unwrap_or(0)
-        };
+    for p in projects {
+        p.shortage_count = counts.get(&p.id).copied().unwrap_or(0);
     }
     Ok(())
 }
@@ -391,6 +381,7 @@ struct ProjectItemRow {
     updated_at: String,
     category_sort_order: i32,
     category_name: String,
+    required_qty: i64,
 }
 
 /// 位号排序键：取 designators 的第一个位号（逗号分隔）。
@@ -416,6 +407,7 @@ pub async fn load_project_detail(
 
     let mut rows: Vec<ProjectItemRow> = sqlx::query_as(
         "SELECT bi.id, bi.project_id, bi.part_id, bi.designators, bi.qty, bi.note, \
+         SUM(bi.qty) OVER (PARTITION BY bi.part_id)::bigint AS required_qty, \
          bi.assembly, bi.confirm_status, bi.created_at, bi.updated_at, \
          c.sort_order AS category_sort_order, c.name AS category_name \
          FROM bom_items bi \
@@ -450,6 +442,11 @@ pub async fn load_project_detail(
         let Some(part) = part_map.get(&r.part_id).cloned() else {
             continue;
         };
+        let shortage_qty = if project.stock_consumed {
+            0
+        } else {
+            (r.required_qty - part.stock_qty).max(0)
+        };
         items.push(BomItem {
             id: r.id,
             project_id: r.project_id,
@@ -461,14 +458,10 @@ pub async fn load_project_detail(
             confirm_status: r.confirm_status,
             created_at: r.created_at,
             updated_at: r.updated_at,
-            is_shortage: false,
-            shortage_qty: 0,
+            is_shortage: shortage_qty > 0,
+            shortage_qty,
             part,
         });
-    }
-    for item in &mut items {
-        item.is_shortage = !project.stock_consumed && item.part.available_qty < 0;
-        item.shortage_qty = if item.is_shortage { -item.part.available_qty } else { 0 };
     }
     let assets = crate::repo::assets::list_asset_meta(conn, project_id).await?;
     Ok(ProjectDetail {

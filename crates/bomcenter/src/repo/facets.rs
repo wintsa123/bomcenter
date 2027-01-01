@@ -80,12 +80,9 @@ pub async fn build_facets(conn: &mut PgConnection) -> Result<FacetsResponse, App
         sqlx::query_scalar("SELECT COALESCE(SUM(stock_qty)::bigint, 0) FROM parts WHERE in_library = 1")
             .fetch_one(&mut *conn)
             .await?;
-    // 低库存/缺料物料：可用量（现有 − 已占用）<= 0 的物料数
     let low_stock_parts: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM parts p \
-         WHERE p.in_library = 1 AND (p.stock_qty - (SELECT COALESCE(SUM(bi.qty)::bigint, 0) FROM bom_items bi \
-             JOIN projects pr ON pr.id = bi.project_id \
-             WHERE bi.part_id = p.id AND pr.status = 'active' AND pr.stock_consumed = 0)) <= 0",
+         WHERE p.in_library = 1 AND p.stock_qty <= 0",
     )
     .fetch_one(&mut *conn)
     .await?;

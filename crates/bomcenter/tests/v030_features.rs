@@ -404,27 +404,23 @@ async fn imported_project_parts_stay_pending_until_added_to_library() {
         assert_eq!(p["in_library"], json!(true));
     }
 
-    // 物料库列表现在可见（可用量 = 库存 − 占用：R1,R2 库存 5 − 占用 2 = 3 > 0；C1 1 − 1 = 0 < 1 → 隐藏）
     let list = t.get_json("/api/parts").await;
-    assert_eq!(num(&list["total"]), 1, "只剩可用量 > 0 的 R 可见");
-    let only = &list["items"][0];
+    assert_eq!(num(&list["total"]), 2);
+    let only = list["items"].as_array().unwrap().iter().find(|p| p["value"] == "10k").unwrap();
     assert_eq!(only["value"], "10k");
     assert_eq!(num(&only["stock_qty"]), 5);
-    assert_eq!(num(&only["reserved_qty"]), 2);
-    assert_eq!(num(&only["available_qty"]), 3);
+    assert_eq!(num(&only["reserved_qty"]), 0);
+    assert_eq!(num(&only["available_qty"]), 5);
 
-    // stock=all 能看到可用量 0 的 C1
     let all = t.get_json("/api/parts?stock=all").await;
     assert_eq!(num(&all["total"]), 2);
 
-    // 工程详情 pending_part_count 归零；缺料状态更新（R1,R2 充足、C1 可用 0 被占满 → 不再缺料？）
     let detail2 = t.get_json(&format!("/api/projects/{project_id}")).await;
     assert_eq!(num(&detail2["project"]["pending_part_count"]), 0);
     let items2 = detail2["items"].as_array().unwrap();
     let r2 = items2.iter().find(|i| i["designators"] == "R1,R2").unwrap();
     assert_eq!(r2["is_shortage"], json!(false));
     assert_eq!(num(&r2["shortage_qty"]), 0);
-    // C1：库存 1、占用 1 → available 0 → active 工程 available < 0 才缺料，这里是 0 → 不缺料
     let c2 = items2.iter().find(|i| i["designators"] == "C1").unwrap();
     assert_eq!(c2["is_shortage"], json!(false));
 
@@ -525,9 +521,8 @@ async fn library_hides_zero_availability_by_default() {
     let a_id = num(&a["id"]);
     let b_id = num(&b["id"]);
     let c_id = num(&c["id"]);
-    let proj = t.create_project("占用工程").await;
+    let proj = t.create_project("测试工程").await;
     let proj_id = num(&proj["id"]);
-    // 占用 C 10 件 → available 0；A 占用 5 → 95
     for (pid, designators) in [(c_id, "R1-R10"), (a_id, "R11-R15")] {
         let r = t
             .post(
@@ -546,16 +541,15 @@ async fn library_hides_zero_availability_by_default() {
         .collect();
     assert!(ids.contains(&a_id));
     assert!(!ids.contains(&b_id), "库存 0 的物料默认隐藏");
-    assert!(!ids.contains(&c_id), "可用 0 的物料默认隐藏");
-    assert_eq!(num(&list["total"]), 1);
+    assert!(ids.contains(&c_id));
+    assert_eq!(num(&list["total"]), 2);
 
-    // 仍显示已占满的实物，但隐藏零库存
     assert_eq!(num(&t.get_json("/api/parts?include_unavailable=true").await["total"]), 2);
     assert_eq!(num(&t.get_json("/api/parts?stock=all").await["total"]), 2);
     // 显式 stock 筛选仍能查到
     assert_eq!(num(&t.get_json("/api/parts?stock=out").await["total"]), 0);
-    assert_eq!(num(&t.get_json("/api/parts?stock=low").await["total"]), 1);
-    assert_eq!(num(&t.get_json("/api/parts?stock=in").await["total"]), 1);
+    assert_eq!(num(&t.get_json("/api/parts?stock=low").await["total"]), 0);
+    assert_eq!(num(&t.get_json("/api/parts?stock=in").await["total"]), 2);
 }
 
 // ---------------------------------------------------------------------------

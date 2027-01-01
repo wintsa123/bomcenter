@@ -4,7 +4,7 @@ bomcenter（0.2.0 起，0.3.0 延续）内置一个 **MCP（Model Context Protoc
 
 - 先看家底（有哪些物料、各剩多少可用量）；
 - 用 `check_bom` 校验一份新 BOM 够不够，缺料时用 `find_alternatives` 找库存替代料；
-- 用 `save_bom` 保存工程，计入占用，装配时才扣减现有库存。
+- 用 `save_bom` 保存工程，装配时才扣减现有库存。
 
 > 设计目标：**避免重复购买元器件**。AI 先查库存、优先选可用量充足的已有物料；确实没有的才建议采购。
 
@@ -129,13 +129,12 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
 | 概念 | 字段 | 含义 |
 | --- | --- | --- |
 | 现有库存 | `stock_qty` | 手头实物数量（≥ 0）。只能由库存调整或装配扣减/撤销改变 |
-| 已占用 | `reserved_qty` | 所有 `status='active'` 且 `stock_consumed=0` 的工程 BOM 用量合计（已扣减不占） |
-| 可用量 | `available_qty` | `stock_qty - reserved_qty`，**可为负**（表示超占/缺料） |
-| 已扣减工程 | `stock_consumed=true` | 装配时已从现有库存扣除；不再占用、BOM 锁定、缺料数为 0 |
+| 可用量 | `available_qty` | 等于现有库存，每份 BOM 独立校验 |
+| 已扣减工程 | `stock_consumed=true` | 装配时已从现有库存扣除；BOM 锁定、缺料数为 0 |
 
-**选料规则**：优先 `available_qty > 0` 的物料；`available_qty <= 0` 视为不可用（即使 `stock_qty > 0`，也被其他工程占用了）。
+**选料规则**：优先 `available_qty > 0` 的物料；`available_qty <= 0` 视为不可用。
 
-唯一的写操作 `save_bom` 只匹配已有物料，不创建新物料。保存后计入占用，装配时由用户在网页端确认扣减。
+唯一的写操作 `save_bom` 只匹配已有物料，不创建新物料。装配时由用户在网页端确认扣减。
 
 0.3.0 的物料库口径补充：物料分为「已入库（`in_library=true`）」与「仅存在于工程 BOM、尚未入库（`in_library=false`，由工程/EDA 文件导入或工程 BOM 的 `new_part` 新建）」。`search_parts`、`inventory_overview`、`find_alternatives`、`get_part` 等只看**已入库**物料（未入库物料没有现有库存、也不计入统计）；网页端「BOM 导入物料库」把工程 BOM 中的未入库物料入库后，MCP 才能查到它们。
 
@@ -160,12 +159,12 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
 | `categories` | `[{id, name, part_count}]` |
 | `low_stock_parts` | 可用量 ≤ 0 的物料前 12 个：`{part_id, value, package, stock_qty, reserved_qty, available_qty, used_by_projects: ["工程名"]}` |
 | `active_projects_with_shortage` | 有缺料的工程：`[{project_id, name, shortage_count, stock_consumed}]` |
-| `stock_semantics` | 库存三数口径说明 |
+| `stock_semantics` | 现有库存口径说明 |
 | `next_steps` | 推荐后续动作提示 |
 
 ### 5.2 `search_parts`
 
-按关键词/分类/品牌/封装/属性搜索已有物料，返回库存三数与所属工程。
+按关键词/分类/品牌/封装/属性搜索已有物料，返回现有库存与所属工程。
 
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
@@ -218,7 +217,7 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
 
 ### 5.6 `get_project_bom`
 
-查看某个工程的 BOM 明细（每行含物料、位号、用量、库存三数）。
+查看某个工程的 BOM 明细（每行含物料、位号、用量、现有库存）。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -229,7 +228,7 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
 
 ### 5.7 `check_bom`（只读校验）
 
-校验一份新 BOM 是否可用现有库存满足：逐行匹配已有物料，返回够/缺口/未匹配/可替代料。**只读**，不写任何数据、不占库存。
+校验一份新 BOM 是否可用现有库存满足：逐行匹配已有物料，返回够/缺口/未匹配/可替代料。**只读**，不写任何数据。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -282,14 +281,14 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
 }
 ```
 
-`check_bom` 在同一份 BOM 内**逐行扣减** `available_qty` 模拟占用（仅计算，不落库），所以同一物料出现在多行时会累计判断。`enough`/`shortage` 行带 `matched_by`、`part`、`available_before`、`available_after`、`shortage_qty`、`alternatives`；`unmatched` 行带 `message`、`similar_in_stock`。`shortage_qty` 为各行缺口之和。
+`check_bom` 在同一份 BOM 内**逐行扣减** `available_qty`（仅计算，不落库），所以同一物料出现在多行时会累计判断。`enough`/`shortage` 行带 `matched_by`、`part`、`available_before`、`available_after`、`shortage_qty`、`alternatives`；`unmatched` 行带 `message`、`similar_in_stock`。`shortage_qty` 为各行缺口之和。
 
 ### 5.8 `save_bom`（唯一写工具）
 
 把 AI 给出的新 BOM 保存为**工程**（`status=active`，`source_type=mcp`）。
 
 - **只匹配已有物料**：匹配不到的行不创建物料，原样进入 `unmatched_lines`；
-- **计入占用，不扣减现有库存**。
+- **不扣减现有库存**。
 - 工程名不能与已有工程重名（不区分大小写）→ 重名时 `isError=true`，`code=PROJECT_NAME_EXISTS`；
 - 同物料多行自动合并（位号并集、数量相加）。
 
@@ -314,9 +313,9 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
     { "value": "TPS5430", "package": "SOIC-8", "mpn": null, "supplier_part": null, "designators": null, "qty": 1,
       "message": "库存中没有匹配的物料；未写入该行，请采购或在网页端新建物料后再补行" }
   ],
-  "shortages": [ { "part_id": 5, "value": "10kΩ", "package": "0603", "required": 10, "available_qty": -7, "shortage": 7 } ],
+  "shortages": [ { "part_id": 5, "value": "10kΩ", "package": "0603", "required": 10, "available_qty": 3, "shortage": 7 } ],
   "shortage_qty": 7,
-  "message": "已保存为工程，已计入占用，装配时扣减库存。",
+  "message": "已保存为工程，装配时扣减库存。",
   "next_steps": [ "打开网页端「工程」查看工程", "补齐未匹配的物料", "装配时在工程详情点击「装配扣减库存」" ]
 }
 ```
@@ -327,7 +326,7 @@ curl -sS -X POST http://127.0.0.1:18086/mcp \
 
 参数：无（`{}`）。
 
-返回：`{ server: {name, version, protocol_version, endpoint, auth}, stock_semantics: {stock_qty, reserved_qty, available_qty}, workflow: [...], rules: [...], prompt_example, tool_summary: [...] }`。
+返回：`{ server: {name, version, protocol_version, endpoint, auth}, stock_semantics: {stock_qty, available_qty}, workflow: [...], rules: [...], prompt_example, tool_summary: [...] }`。
 
 ---
 
@@ -401,7 +400,7 @@ curl -sS -X POST "$BASE/mcp" -H "Authorization: Bearer $TOKEN" -H 'Content-Type:
 1. 开始前先调用 inventory_overview 和 get_guides，了解现有物料与库存口径；
 2. 选料时优先用 search_parts 找 available_qty > 0 的已有物料，不要重复购买已有器件；
 3. 每份新 BOM 先用 check_bom 校验；缺料时用 find_alternatives 找库存替代料，仍缺的才标注「需采购」；
-4. 不要编造物料参数；以工具返回的 stock_qty / reserved_qty / available_qty 为准；
+4. 不要编造物料参数；以工具返回的 stock_qty / available_qty 为准；
 5. 需要落库时调用 save_bom 保存为工程（不扣库存、不建新物料），并在回复里说明哪些行未匹配、哪些缺料；
 6. 最终输出：BOM 表（位号、规格、封装、数量、匹配到的库存物料/可用量、是否需采购）+ 缺料与替代建议。
 ```
@@ -410,7 +409,7 @@ curl -sS -X POST "$BASE/mcp" -H "Authorization: Bearer $TOKEN" -H 'Content-Type:
 
 1. `inventory_overview` → 了解家底与缺料；
 2. `search_parts` / `get_part` / `find_alternatives` → 为每个功能选已有物料；
-3. `check_bom` → 校验整份 BOM（同一物料多行会累计占用）；
+3. `check_bom` → 校验整份 BOM（同一物料多行会累计用量）；
 4. 调整设计直到 `shortage_lines=0`（或把缺口明确标注为需采购）；
 5. `save_bom` → 存为工程，人在网页端「工程」核对。
 

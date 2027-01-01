@@ -61,9 +61,9 @@ pub struct Part {
     pub datasheet_url: String,
     /// 现有库存（手头实物数量）
     pub stock_qty: i64,
-    /// 已占用：所有 active 且未扣减工程的本物料 BOM 用量合计
+    /// 兼容旧客户端，固定为 0。
     pub reserved_qty: i64,
-    /// 可用量 = 现有库存 - 已占用（可为负）
+    /// 可用量 = 现有库存（可为负）
     pub available_qty: i64,
     /// 是否已加入物料库（false = 由工程导入生成、尚未入库，不在物料库列表中显示）
     #[serde(default)]
@@ -247,7 +247,7 @@ pub struct ProjectSummary {
     pub category_count: i64,
     /// 工程图片资产数量
     pub asset_count: i64,
-    /// 缺料行数（已扣减工程为 0；active 看全局可用量是否为负）
+    /// 缺料行数（已扣减工程为 0；未扣减时按本工程需求与实物库存比较）
     pub shortage_count: i64,
     /// 本工程 BOM 中尚未加入物料库的物料数
     #[serde(default)]
@@ -352,7 +352,7 @@ pub struct Stats {
     pub unused_parts: i64,
     /// 全部物料现有库存合计
     pub total_stock: i64,
-    /// 可用量 <= 0 的物料数（含缺货与被占满）
+    /// 可用量 <= 0 的物料数
     pub low_stock_parts: i64,
 }
 

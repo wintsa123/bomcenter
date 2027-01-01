@@ -143,8 +143,8 @@
     }
   ],
   "stock_qty": 100,
-  "reserved_qty": 3,
-  "available_qty": 97,
+  "reserved_qty": 0,
+  "available_qty": 100,
   "in_library": true,
   "created_at": "2026-12-30T04:31:50.779Z",
   "updated_at": "2026-12-30T04:31:50.779Z"
@@ -154,7 +154,7 @@
 - `attributes` 按属性定义 `sort_order, id` 排序；`value_text` 为原始文本，`value_num` 仅数值属性有值（已换算到基本单位：V、A、Ω、F、H、W、Hz、%）。
 - `usage` 按工程聚合：`qty` 为该工程下该物料所有 BOM 行数量之和，`designators` 为位号并集（自然排序、英文逗号分隔）。
 - `project_status` 固定为 `active`，按 `consumed` 判断是否已扣减。
-- `stock_qty`：现有库存（手头实物数量，≥ 0）；`reserved_qty`：已占用 = 所有 `status='active'` 且未扣减工程的 BOM 用量合计；`available_qty` = `stock_qty - reserved_qty`（可为负）。口径详见 [DATA_MODEL.md](DATA_MODEL.md) 与 [MCP.md](MCP.md)。
+- `stock_qty` 和 `available_qty` 均为现有库存，兼容字段 `reserved_qty` 固定为 0。
 - `supplier_part` 存储时去空白并转大写。
 - `in_library`（0.3.0）：是否已加入物料库。由「导入工程」或工程 BOM 里 `new_part` 新建的物料初始为 `false`（仅存在于工程 BOM，不计入物料库列表与统计）；通过「BOM 导入物料库」`POST /api/projects/{id}/parts/add-to-library` 入库后变为 `true` 并写入现有库存；手动新建物料需有正库存才能显示。现有库存降至 0 或以下自动移出物料库，保留流水和工程引用。
 
@@ -175,7 +175,7 @@
 | `project_id` | 按工程标签筛选，包含直接引用以及数值和耐压均一致的物料 |
 | `unused=true` | 只返回未被任何工程使用的物料 |
 | `used=true` | 只返回被至少一个工程使用的物料（`unused` 优先） |
-| `stock` | 库存状态：`in`（可用量 > 0）\| `low`（可用量 ≤ 0 且现有库存 > 0）\| `out`（兼容旧参数，零库存已移出库，返回空列表）\| `over`（可用量 < 0）\| `all`（不按库存筛选，且包含可用量 ≤ 0 的物料） |
+| `stock` | 库存状态：`in`（可用量 > 0）\| `low`（现有库存 ≤ 0）\| `out`（兼容旧参数，零库存已移出库，返回空列表）\| `over`（可用量 < 0）\| `all`（不按库存筛选，且包含可用量 ≤ 0 的物料） |
 | `include_unavailable=true` | 0.3.0：不隐藏可用量 ≤ 0 的物料（默认列表隐藏可用量 ≤ 0 的物料；`stock=low/out/over` 或 `stock=all` 时自动放开） |
 | `in_stock=true` | 等价于 `stock=in`（可用量 > 0） |
 | `attr` | 属性筛选，可重复，格式 `key:op:value`；条件之间为 AND |
@@ -216,7 +216,7 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 
 未知属性 key → `400 UNKNOWN_ATTRIBUTE`；格式错误 → `400 INVALID_ATTR_FILTER`；非法分类 id/sort/page/stock → `400 INVALID_QUERY`。
 
-0.3.0 过滤约定：`GET /api/parts` 只返回 `in_library=true` 的物料（工程导入生成但尚未入库的物料不显示，任何筛选参数都不例外）；此外**不传 `stock` 时默认隐藏可用量 ≤ 0 的物料**（可用量 = 现有库存 − 已占用）。要包含可用量 ≤ 0 的物料请传 `stock=all` 或 `include_unavailable=true`。
+0.3.0 过滤约定：`GET /api/parts` 只返回 `in_library=true` 的物料（工程导入生成但尚未入库的物料不显示，任何筛选参数都不例外）；此外**不传 `stock` 时默认隐藏可用量 ≤ 0 的物料**。要包含可用量 ≤ 0 的物料请传 `stock=all` 或 `include_unavailable=true`。
 
 ### 物料图片
 
@@ -312,10 +312,10 @@ curl -G 'http://127.0.0.1:18086/api/parts' \
 | 字段 | 说明 |
 | --- | --- |
 | `status` | 兼容字段，固定为 `active` |
-| `stock_consumed` | 是否已装配扣减库存（`true` 时 BOM 锁定、不再占用库存） |
+| `stock_consumed` | 是否已装配扣减库存（`true` 时 BOM 锁定） |
 | `consumed_at` | 最近一次装配扣减时间（未扣减为 `null`） |
 | `asset_count` | 工程图片资产数（原理图/PCB 预览图） |
-| `shortage_count` | 未扣减工程中全局可用量为负的 BOM 行数，已扣减时为 0 |
+| `shortage_count` | 本工程内同一物料总用量超过现有库存的 BOM 行数，已扣减时为 0 |
 
 0.3.0 新增字段：
 
@@ -657,8 +657,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 库存口径（与 [MCP.md](MCP.md) 一致）：
 
 - `stock_qty` 现有库存：手头实物数量，只能由库存调整、装配扣减/撤销改变；
-- `reserved_qty` 已占用：所有 `status='active'` 且 `stock_consumed=0` 工程的 BOM 用量合计（同一物料多行相加）；
-- `available_qty` 可用量 = `stock_qty - reserved_qty`，可为负（超占）；已扣减工程不再占用（已从现有库存扣除）。
+- `reserved_qty` 为兼容旧客户端固定返回 0，`available_qty` 等于 `stock_qty`。
 
 ### `PUT /api/parts/{id}/stock` → `Part`
 
@@ -672,7 +671,7 @@ curl -F 'file=@board.epro2' http://127.0.0.1:18086/api/import/preview
 - `qty`：设为绝对值，`0..=1000000000`；写 `set` 流水（差值为 0 不写流水）。
 - `delta`：增减量，非 0，`-1000000000..=1000000000`；结果 < 0 时拒绝（不能把库存调成负数）→ `400 INVALID_STOCK`，`details: {stock_qty, delta}`；成功写 `adjust` 流水。
 - 两者都缺或同时给 → `400 INVALID_STOCK_UPDATE`；`delta=0` → `400 INVALID_STOCK_UPDATE`。
-- 物料不存在 → `404 PART_NOT_FOUND`。响应为更新后的完整 `Part`（含三数）。
+- 物料不存在 → `404 PART_NOT_FOUND`。响应为更新后的完整 `Part`（含现有库存）。
 
 ### `GET /api/parts/{id}/stock-movements?limit=50` → `StockMovementsResponse`
 

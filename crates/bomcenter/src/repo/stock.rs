@@ -2,8 +2,7 @@
 //!
 //! 语义：
 //! - `parts.stock_qty`：现有库存（手头实物数量），可被扣成负数（仅在 `allow_negative` 时）。
-//! - 已占用（reserved）：所有 `status='active' AND stock_consumed=0` 工程的 BOM 用量合计；
-//!   可用量 = 现有库存 − 已占用（可为负）。
+//! - 各工程独立对比现有库存，装配时才扣减。
 //! - 装配扣减：按工程 BOM 全部行扣减 `stock_qty`，写 `consume` 流水（同一 `batch_id`），
 //!   工程置 `stock_consumed=1`；撤销时按最近一次 consume 批次恢复并写 `unconsume` 流水。
 

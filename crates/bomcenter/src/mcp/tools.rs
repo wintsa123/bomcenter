@@ -3,7 +3,6 @@
 //! 设计约束（0.2.0 已确认）：
 //! - MCP 只读查询 + **保存工程**；不扣库存、不创建新物料；
 //! - 所有工具都复用 `repo::*` 的既有查询逻辑，保证与网页端看到的数据一致；
-//! - 库存判断统一用 `available_qty`（现有库存 − 已占用），已扣减工程不再占用。
 
 use crate::api_types::{AttributeValue, McpToolInfo, Part};
 use crate::error::AppError;
@@ -92,7 +91,7 @@ fn usage_value(p: &Part) -> Value {
     )
 }
 
-/// 精简物料（供 AI 阅读：不含时间戳等噪声字段，但保留库存三数、属性与所属工程）。
+/// 精简物料（供 AI 阅读：不含时间戳等噪声字段，但保留现有库存、属性与所属工程）。
 fn slim_part(p: &Part) -> Value {
     json!({
         "part_id": p.id,
@@ -486,7 +485,7 @@ pub fn tool_infos() -> Vec<McpToolInfo> {
         },
         McpToolInfo {
             name: "search_parts".into(),
-            description: "按关键词/分类/品牌/封装/电气属性搜索已有物料，返回库存三数（现有 stock_qty、已占用 reserved_qty、可用 available_qty）与所属工程。优先用可用量 available_qty 选料。".into(),
+            description: "按关键词/分类/品牌/封装/电气属性搜索已有物料，返回现有库存与所属工程。优先用可用量 available_qty 选料。".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -504,7 +503,7 @@ pub fn tool_infos() -> Vec<McpToolInfo> {
         },
         McpToolInfo {
             name: "get_part".into(),
-            description: "查看单颗物料的完整信息：库存三数、属性、所属工程与位号、数据手册。可按 part_id、立创料号或 MPN 查询。".into(),
+            description: "查看单颗物料的完整信息：现有库存、属性、所属工程与位号、数据手册。可按 part_id、立创料号或 MPN 查询。".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -541,7 +540,7 @@ pub fn tool_infos() -> Vec<McpToolInfo> {
         },
         McpToolInfo {
             name: "get_project_bom".into(),
-            description: "查看某个工程的 BOM 明细（每行含物料、位号、用量、库存三数）。可按 project_id 或工程名查询。".into(),
+            description: "查看某个工程的 BOM 明细（每行含物料、位号、用量、现有库存）。可按 project_id 或工程名查询。".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -628,12 +627,9 @@ async fn inventory_overview(state: &AppState, _args: &Value) -> Result<Value, Ap
         .map(|c| json!({ "id": c.id, "name": c.name, "part_count": c.part_count }))
         .collect();
 
-    // 当前缺料/被占满的物料（可用量 <= 0），按可用量升序取前 12 个
     let low_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT p.id FROM parts p \
-         WHERE p.in_library = 1 AND (p.stock_qty - (SELECT COALESCE(SUM(bi.qty)::bigint, 0) FROM bom_items bi \
-             JOIN projects pr ON pr.id = bi.project_id \
-             WHERE bi.part_id = p.id AND pr.status = 'active' AND pr.stock_consumed = 0)) <= 0 \
+         WHERE p.in_library = 1 AND p.stock_qty <= 0 \
          ORDER BY p.stock_qty ASC, p.id ASC LIMIT 12",
     )
     .fetch_all(&mut *conn)
@@ -685,8 +681,7 @@ async fn inventory_overview(state: &AppState, _args: &Value) -> Result<Value, Ap
         "active_projects_with_shortage": active_short,
         "stock_semantics": {
             "stock_qty": "现有库存（手头实物数量）",
-            "reserved_qty": "已占用：所有未扣减工程的 BOM 用量合计",
-            "available_qty": "可用量 = 现有库存 − 已占用，可为负；设计新 BOM 时以它为准",
+            "available_qty": "可用量等于现有库存，各工程独立判断",
         },
         "next_steps": [
             "用 search_parts 查可用库存（in_stock_only=true）",
@@ -775,7 +770,7 @@ async fn search_parts(state: &AppState, args: &Value) -> Result<Value, AppError>
         "page": resp.page,
         "page_size": resp.page_size,
         "items": items,
-        "note": "available_qty = 现有库存 − 已占用；优先选择 available_qty 充足的物料",
+        "note": "available_qty = 现有库存；优先选择 available_qty 充足的物料",
     }))
 }
 
@@ -1039,7 +1034,7 @@ async fn check_bom(state: &AppState, args: &Value) -> Result<Value, AppError> {
         },
         "lines": lines,
         "notes": [
-            "库存按 available_qty（现有 − 已占用）判断；check_bom 只读，不占用也不扣减库存。",
+            "库存按 available_qty（现有库存）判断；check_bom 只读，不扣减库存。",
             "shortage 行可用 alternatives 中的替代料；unmatched 行说明库里没有该物料，需要采购或在网页端新建。"
         ],
     }))
@@ -1157,8 +1152,8 @@ async fn save_bom(state: &AppState, args: &Value) -> Result<Value, AppError> {
     for p in &parts {
         let req = needed.get(&p.id).copied().unwrap_or(0);
         let avail = p.available_qty;
-        if avail < 0 {
-            let short = -avail;
+        if req > avail {
+            let short = req - avail;
             shortage_qty += short;
             shortages.push(json!({
                 "part_id": p.id,
@@ -1181,7 +1176,7 @@ async fn save_bom(state: &AppState, args: &Value) -> Result<Value, AppError> {
         "unmatched_lines": unmatched,
         "shortages": shortages,
         "shortage_qty": shortage_qty,
-        "message": "已保存为工程，已计入占用，装配时扣减库存。",
+        "message": "已保存为工程，装配时扣减库存。",
         "next_steps": [
             "打开网页端「工程」查看工程",
             "补齐未匹配的物料",
@@ -1201,8 +1196,7 @@ async fn get_guides(state: &AppState, _args: &Value) -> Result<Value, AppError> 
         },
         "stock_semantics": {
             "stock_qty": "现有库存（手头实物数量）",
-            "reserved_qty": "已占用：所有未扣减工程的 BOM 用量合计",
-            "available_qty": "可用量 = 现有库存 − 已占用（可为负）；判断够不够以它为准",
+            "available_qty": "可用量等于现有库存，各工程独立判断",
         },
         "workflow": [
             "1. inventory_overview：先看家底（总库存、缺料物料、工程）",
@@ -1221,7 +1215,7 @@ async fn get_guides(state: &AppState, _args: &Value) -> Result<Value, AppError> 
         "prompt_example": "你是我的硬件设计助手。请先调用 bomcenter MCP 的 inventory_overview 了解库存，再用 search_parts 查找可用物料；设计新电路时优先选用 available_qty 充足的已有元器件，避免重复购买；把新 BOM 用 check_bom 校验，缺料时用 find_alternatives 找库存替代料；最后用 save_bom 保存为工程，并列出需要采购的物料清单。",
         "tool_summary": [
             { "name": "inventory_overview", "purpose": "库存总览与缺料清单" },
-            { "name": "search_parts", "purpose": "搜索已有物料（含库存三数、所属工程）" },
+            { "name": "search_parts", "purpose": "搜索已有物料（含现有库存、所属工程）" },
             { "name": "get_part", "purpose": "查看单颗物料完整信息" },
             { "name": "find_alternatives", "purpose": "找库存替代料" },
             { "name": "list_projects", "purpose": "列出工程与状态" },

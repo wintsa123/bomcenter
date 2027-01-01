@@ -41,9 +41,9 @@ export interface Part {
   datasheet_url: string;
   /** 现有库存（手头实物数量） */
   stock_qty: number;
-  /** 已占用：所有 active 且未扣减工程的本物料 BOM 用量合计 */
+  /** 兼容旧客户端，固定为 0 */
   reserved_qty: number;
-  /** 可用量 = 现有库存 - 已占用（可为负） */
+  /** 可用量 = 现有库存（可为负） */
   available_qty: number;
   /** 是否已加入物料库（false = 工程导入生成、尚未入库） */
   in_library: boolean;
@@ -228,7 +228,7 @@ export interface Stats {
   unused_parts: number;
   /** 全部物料现有库存合计 */
   total_stock: number;
-  /** 可用量 <= 0 的物料数（含缺货与被占满） */
+  /** 可用量 <= 0 的物料数 */
   low_stock_parts: number;
 }
 

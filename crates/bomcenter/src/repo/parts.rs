@@ -85,16 +85,6 @@ struct UsageAcc {
     consumed: bool,
 }
 
-/// 已占用量的 SQL 子查询（依赖外层别名 `p`）：所有 active 且未扣减工程的本物料 BOM 用量合计。
-const RESERVED_SQL: &str = "(SELECT COALESCE(SUM(bi_r.qty)::bigint, 0) FROM bom_items bi_r \
-     JOIN projects pr_r ON pr_r.id = bi_r.project_id \
-     WHERE bi_r.part_id = p.id AND pr_r.status = 'active' AND pr_r.stock_consumed = 0)";
-
-/// 可用量表达式：现有库存 − 已占用量（可为负）。
-const AVAILABLE_SQL: &str = "(p.stock_qty - (SELECT COALESCE(SUM(bi_a.qty)::bigint, 0) FROM bom_items bi_a \
-     JOIN projects pr_a ON pr_a.id = bi_a.project_id \
-     WHERE bi_a.part_id = p.id AND pr_a.status = 'active' AND pr_a.stock_consumed = 0))";
-
 fn trim_to_string(v: Option<&str>) -> String {
     v.map(str::trim).unwrap_or("").to_string()
 }
@@ -222,22 +212,6 @@ pub async fn load_parts(
         acc.designators.extend(parse_designators(&r.designators));
     }
 
-    // 3.5) 已占用量（一次批量聚合：active 且未扣减工程的 BOM 用量合计）
-    let mut qb = QueryBuilder::<Postgres>::new(
-        "SELECT bi.part_id AS part_id, COALESCE(SUM(bi.qty)::bigint, 0) AS qty \
-         FROM bom_items bi JOIN projects pr ON pr.id = bi.project_id \
-         WHERE pr.status = 'active' AND pr.stock_consumed = 0 AND bi.part_id IN (",
-    );
-    for (i, id) in unique_ids.iter().enumerate() {
-        if i > 0 {
-            qb.push(", ");
-        }
-        qb.push_bind(*id);
-    }
-    qb.push(") GROUP BY bi.part_id");
-    let reserved_rows: Vec<(i64, i64)> = qb.build_query_as().fetch_all(&mut *conn).await?;
-    let reserved_map: HashMap<i64, i64> = reserved_rows.into_iter().collect();
-
     // 4) 组装，按传入顺序输出
     let mut parts: HashMap<i64, Part> = HashMap::new();
     for row in base_rows {
@@ -262,7 +236,6 @@ pub async fn load_parts(
                     .collect::<Vec<Usage>>()
             })
             .unwrap_or_default();
-        let reserved_qty = reserved_map.get(&id).copied().unwrap_or(0);
         parts.insert(
             id,
             Part {
@@ -278,8 +251,8 @@ pub async fn load_parts(
                 description: row.description,
                 datasheet_url: row.datasheet_url,
                 stock_qty: row.stock_qty,
-                reserved_qty,
-                available_qty: row.stock_qty - reserved_qty,
+                reserved_qty: 0,
+                available_qty: row.stock_qty,
                 in_library: row.in_library != 0,
                 attributes,
                 usage,
@@ -319,11 +292,10 @@ pub enum PartSort {
     Manufacturer,
     SupplierPart,
     UsageCount,
-    /// 可用量（现有库存 − 已占用），可为负。
     Available,
     /// 现有库存。
     Stock,
-    /// 已占用量（所有 active 且未扣减工程的 BOM 用量合计）。
+    /// 兼容旧客户端，按 ID 排序。
     Reserved,
 }
 
@@ -332,11 +304,11 @@ pub enum PartSort {
 pub enum StockFilter {
     /// 可用量 > 0（有可用库存）。
     In,
-    /// 可用量 <= 0 且现有库存 > 0（库存被占满/超占，需要补货）。
+    /// 现有库存 <= 0。
     Low,
     /// 现有库存 = 0（缺货）。
     Out,
-    /// 可用量 < 0（已被工程占用超过现有库存，即超占用）。
+    /// 现有库存 < 0。
     Over,
 }
 
@@ -637,7 +609,7 @@ fn push_part_filters(
     // include_unavailable=true 时放开。
     if q.stock.is_none() && !q.include_unavailable {
         next_cond!();
-        qb.push(AVAILABLE_SQL).push(" > 0");
+        qb.push("p.stock_qty > 0");
     }
 
     if !q.category_ids.is_empty() {
@@ -687,16 +659,16 @@ fn push_part_filters(
         next_cond!();
         match stock {
             StockFilter::In => {
-                qb.push(AVAILABLE_SQL).push(" > 0");
+                qb.push("p.stock_qty > 0");
             }
             StockFilter::Low => {
-                qb.push(AVAILABLE_SQL).push(" <= 0 AND p.stock_qty > 0");
+                qb.push("p.stock_qty <= 0");
             }
             StockFilter::Out => {
                 qb.push("p.stock_qty = 0");
             }
             StockFilter::Over => {
-                qb.push(AVAILABLE_SQL).push(" < 0");
+                qb.push("p.stock_qty < 0");
             }
         }
     }
@@ -756,25 +728,14 @@ fn push_order(qb: &mut QueryBuilder<'_, Postgres>, sort: PartSort, desc: bool) {
             .push(", p.id ")
             .push(dir);
         }
-        PartSort::Available => {
-            qb.push(AVAILABLE_SQL)
-                .push(" ")
-                .push(dir)
-                .push(", p.id ")
-                .push(dir);
-        }
-        PartSort::Stock => {
+        PartSort::Available | PartSort::Stock => {
             qb.push("p.stock_qty ")
                 .push(dir)
                 .push(", p.id ")
                 .push(dir);
         }
         PartSort::Reserved => {
-            qb.push(RESERVED_SQL)
-                .push(" ")
-                .push(dir)
-                .push(", p.id ")
-                .push(dir);
+            qb.push("p.id ").push(dir);
         }
     }
 }
