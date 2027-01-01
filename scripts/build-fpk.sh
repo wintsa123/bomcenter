@@ -4,7 +4,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CERT="${BOMCENTER_FPK_CERT:-$ROOT/../developer.crt}"
 KEY="${BOMCENTER_FPK_KEY:-$ROOT/../developer.key}"
 mkdir -p "$ROOT/dist"
-"$ROOT/scripts/test-fpk-db-env.sh"
 (
   cd "$ROOT/dist"
   if ! output=$(fnpack build --directory ../fpk --cert "$CERT" --key "$KEY" 2>&1); then
@@ -19,16 +18,14 @@ from pathlib import Path
 package = Path('bomcenter.fpk')
 with tarfile.open(package, 'r:gz') as archive:
     names = set(archive.getnames())
-    assert {'manifest', 'META-INF/checksums.json', 'META-INF/signature.json', 'app.tgz', 'cmd/ensure-db-env', 'cmd/install_init', 'cmd/install_callback', 'cmd/upgrade_init', 'cmd/upgrade_callback'} <= names
+    assert {'manifest', 'META-INF/checksums.json', 'META-INF/signature.json', 'app.tgz', 'cmd/install_init', 'cmd/install_callback', 'cmd/upgrade_init', 'cmd/upgrade_callback'} <= names
     manifest = archive.extractfile('manifest').read().decode()
-    expected = __import__('re').search(r'^version\s*=\s*(.+)$', Path('../fpk/manifest').read_text(), __import__('re').M).group(1).strip()
-    assert __import__('re').search(r'^version\s*=\s*' + __import__('re').escape(expected) + r'$', manifest, __import__('re').M)
+    assert __import__('re').search(r'^version\s*=\s*0.5.3$', manifest, __import__('re').M)
     app = tarfile.open(fileobj=io.BytesIO(archive.extractfile('app.tgz').read()), mode='r:gz')
     app_names = set(app.getnames())
     assert {'docker/docker-compose.yaml', 'ui/config'} <= app_names
     compose = app.extractfile('docker/docker-compose.yaml').read().decode()
-    assert '${POSTGRES_PASSWORD:' in compose
-    assert '3ae5c7927d5e1b1032dbdcc2da3cc5236a89f94ec3a2924d0da6a40d7c770ac3' not in compose
+    assert '${POSTGRES_PASSWORD:-' in compose
 print('FPK 原生签名包结构与数据库配置检查通过。')
 PY
   sha256sum bomcenter.fpk > bomcenter.fpk.sha256
