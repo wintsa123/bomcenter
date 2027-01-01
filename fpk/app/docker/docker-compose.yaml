@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: bomcenter
       POSTGRES_USER: bomcenter
-      POSTGRES_PASSWORD: 3ae5c7927d5e1b1032dbdcc2da3cc5236a89f94ec3a2924d0da6a40d7c770ac3
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?缺少持久化数据库密码}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +23,7 @@ services:
     volumes:
       - bomcenter-data:/data
     environment:
-      DATABASE_URL: postgresql://bomcenter:3ae5c7927d5e1b1032dbdcc2da3cc5236a89f94ec3a2924d0da6a40d7c770ac3@db:5432/bomcenter
+      DATABASE_URL: postgresql://bomcenter:${POSTGRES_PASSWORD:?缺少持久化数据库密码}@db:5432/bomcenter
       BOM_BIND: "0.0.0.0:8080"
       BOM_DATA_DIR: /data
       BOM_IMAGE_CACHE_DIR: /data/images

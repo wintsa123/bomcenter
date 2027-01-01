@@ -247,7 +247,7 @@ BOM_POSTGRES_DIR=/vol1/docker/bomcenter/postgres
 - 数据库默认沿用原有命名卷。**更改数据库目录不会自动迁移数据**。旧实例请先备份，停机后迁移或还原，再切换目录。空目录会初始化新库。不要让两个实例同时写同一目录。
 
 ### 飞牛桌面入口与自动构建
-当前 FPK 使用独立包名 `bomcenter`。安装时由 fnOS 的 Docker 项目资源安装所需 Docker 环境、拉取 BOMCenter 与 PostgreSQL 镜像并启动 Compose。数据保存在 Docker 持久化卷，桌面入口连接本机 18086 端口。数据卷在容器重启和应用升级后继续使用。卸载后的卷保留行为需在目标 fnOS 版本上确认，重要数据建议定期备份。展示截图见 `screenshots/bomcenter-1920x1080.png`。
+当前 FPK 使用独立包名 `bomcenter`。安装时由 fnOS 的 Docker 项目资源安装所需 Docker 环境、拉取 BOMCenter 与 PostgreSQL 镜像并启动 Compose。数据保存在 Docker 持久化卷，桌面入口连接本机 18086 端口。数据卷在容器重启和应用升级后继续使用。卸载后的卷保留行为需在目标 fnOS 版本上确认，重要数据建议定期备份。展示截图见 `screenshots/bomcenter-1920x1080.png`。 FPK 0.5.1 首次安装时会生成随机 PostgreSQL 密码并保存在飞牛应用配置目录，应用升级时沿用已有密码配置。
 
 
 FPK 只打开 NAS 本机的 HTTP 18086 端口，请先部署 Docker。入口仅管理员可见，卸载不会停止容器。签名时在仓库根目录运行以下命令，证书和私钥放在仓库外。

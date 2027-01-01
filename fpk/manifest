@@ -1,5 +1,5 @@
 appname=bomcenter
-version=0.5.0
+version=0.5.1
 display_name=BOM 配件库
 desc=为电子工程师设计的 BOM 与物料管理工具，解决型号分散、库存不准、BOM 难复用和缺料难追踪问题。支持 KiCad、Eagle、Altium 等工程导入，统一管理物料、库存、图片与 3D 模型，并提供 MCP 接口，让 AI 助手能够查询物料、分析 BOM、匹配替代料和辅助工程协作。
 source=thirdparty
