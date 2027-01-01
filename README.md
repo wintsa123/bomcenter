@@ -9,9 +9,10 @@
     <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/License-MIT-15803d?style=flat-square" /></a>
   </p>
   <p>
+    <a href="https://wintsa123.github.io/bomcenter/">官方网站与 Wiki</a> ·
+    <a href="https://wintsa123.github.io/bomcenter/wiki/fnos.html">飞牛 fnOS 部署</a> ·
+    <a href="https://wintsa123.github.io/bomcenter/wiki/docker.html">Docker 部署</a> ·
     <a href="#快速开始">快速开始</a> ·
-    <a href="#使用说明">使用说明</a> ·
-    <a href="#部署与维护">部署与维护</a> ·
     <a href="docs/IMPORT_FORMATS.md">导入格式</a> ·
     <a href="docs/MCP.md">MCP 接入</a> ·
     <a href="docs/API.md">API 文档</a>

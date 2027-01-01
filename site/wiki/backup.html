@@ -1,0 +1,14 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>备份与升级｜BOMCenter Wiki</title><link rel="stylesheet" href="../style.css"></head><body><header class="top"><div class="bar"><a class="brand" href="../"><img src="../favicon.svg" alt=""><span>BOMCenter 文档</span></a><nav class="nav"><a href="./">文档索引</a><a href="docker.html">部署</a><a href="https://github.com/wintsa123/bomcenter">GitHub</a></nav></div></header><main class="wrap cols"><aside class="side"><h3>部署</h3><a href="fnos.html">飞牛 fnOS 安装</a><a href="docker.html">Docker Compose 安装</a><h3>使用</h3><a href="first-use.html">首次使用与导入</a><a href="stock.html">库存与装配</a><a href="mcp.html">MCP 与 AI</a><h3>维护</h3><a href="backup.html">备份、恢复与升级</a></aside><article class="article"><div class="crumb"><a href="./">文档</a> / 备份、恢复与升级</div><h1>备份、恢复与升级</h1><h2>数据库备份</h2><p>在 Compose 项目目录执行。将输出文件放在受控位置，因为备份包含物料数据、设置和 MCP 令牌。</p><pre><code>umask 077
+docker compose --env-file docker/.env \
+  -f docker/docker-compose.hub.yml exec -T db \
+  pg_dump -U bomcenter -Fc bomcenter &gt; bomcenter.dump</code></pre><p>离线保存一份副本，并定期在空测试库验证恢复流程。</p><h2>恢复到空数据库</h2><pre><code>cat bomcenter.dump | docker compose --env-file docker/.env \
+  -f docker/docker-compose.hub.yml exec -T db \
+  pg_restore -U bomcenter -d bomcenter --exit-on-error</code></pre><p>恢复会写入数据库内容。先确认目标库为空或已做好回滚备份。</p><h2>升级</h2><pre><code>docker compose --env-file docker/.env \
+  -f docker/docker-compose.hub.yml pull
+docker compose --env-file docker/.env \
+  -f docker/docker-compose.hub.yml up -d --wait</code></pre><p>数据库结构迁移由应用启动时执行。升级前查看项目发布说明和迁移文档，并先备份。保留同一个 <code>docker/.env</code>，不要重新生成密码覆盖现有实例配置。</p><h2>停止服务与删除数据</h2><pre><code># 停止容器，保留 Docker 卷
+docker compose --env-file docker/.env -f docker/docker-compose.hub.yml down
+
+# 删除容器并删除命名卷，会永久删除数据库数据
+# 仅在已确认不再需要数据时执行
+docker compose --env-file docker/.env -f docker/docker-compose.hub.yml down -v</code></pre><h2>迁移旧版</h2><p>从 SQLite 版本升级到 PostgreSQL 版本，请按仓库 <a href="https://github.com/wintsa123/bomcenter/blob/main/docs/MIGRATION.md">迁移指南</a>操作。不要直接启动新版并期待旧数据库自动迁入。</p><footer class="foot"><a href="./">文档索引</a></footer></article></main></body></html>

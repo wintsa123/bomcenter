@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Docker 部署｜BOMCenter Wiki</title><link rel="stylesheet" href="../style.css"></head><body><header class="top"><div class="bar"><a class="brand" href="../"><img src="../favicon.svg" alt=""><span>BOMCenter 文档</span></a><nav class="nav"><a href="./">文档索引</a><a href="fnos.html">飞牛部署</a><a href="https://github.com/wintsa123/bomcenter">GitHub</a></nav></div></header><main class="wrap cols"><aside class="side"><h3>部署</h3><a href="fnos.html">飞牛 fnOS 安装</a><a href="docker.html">Docker Compose 安装</a><h3>使用</h3><a href="first-use.html">首次使用与导入</a><a href="stock.html">库存与装配</a><a href="mcp.html">MCP 与 AI</a><h3>维护</h3><a href="backup.html">备份、恢复与升级</a></aside><article class="article"><div class="crumb"><a href="./">文档</a> / Docker Compose</div><h1>Docker Compose 部署</h1><p>适用于 Linux、NAS 和已安装 Docker Compose v2 的设备。应用端口默认映射为宿主机 <code>18086</code> 到容器 <code>8080</code>，PostgreSQL 只在 Compose 内部网络通信。</p><h2>准备</h2><ul><li>安装 Docker Engine 或 Docker Desktop，并确认 <code>docker compose version</code> 可用。</li><li>部署 NAS 时先确定持久化目录。不要把数据库目录放在临时目录。</li><li>首次启动会创建数据库，设置完成后保留好密码文件。</li></ul><h2>下载项目并生成密码</h2><pre><code>git clone https://github.com/wintsa123/bomcenter.git
+cd bomcenter
+mkdir -p docker
+umask 077
+if [ ! -f docker/.env ]; then
+  printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" &gt; docker/.env
+fi</code></pre><p>Compose 使用 <code>docker/.env</code>。此文件含数据库密码，请勿上传或覆盖已有实例的密码。</p><h2>可选：绑定 NAS 上的目录</h2><p>默认数据使用 Docker 命名卷。若要把图片、3D 模型缓存和数据库存到指定宿主机目录，先创建目录，再将变量追加到 <code>docker/.env</code>。</p><pre><code>mkdir -p /vol1/docker/bomcenter/images \
+         /vol1/docker/bomcenter/models \
+         /vol1/docker/bomcenter/postgres
+cat &gt;&gt; docker/.env &lt;&lt;'EOF'
+BOM_IMAGE_CACHE_DIR=/vol1/docker/bomcenter/images
+BOM_MODEL_CACHE_DIR=/vol1/docker/bomcenter/models
+BOM_POSTGRES_DIR=/vol1/docker/bomcenter/postgres
+EOF</code></pre><p>图片与模型目录由应用容器 UID/GID <code>10001</code> 写入。按 NAS 权限模型授予容器写入权限。数据库目录切换不会搬运旧数据，已有部署要先备份、停机迁移，再改挂载路径。</p><h2>启动</h2><pre><code>docker compose --env-file docker/.env \
+  -f docker/docker-compose.hub.yml up -d --wait
+curl -fsS http://127.0.0.1:18086/api/health</code></pre><p>浏览器打开 <code>http://NAS地址:18086</code>。首次访问会出现管理员创建页，建议在内网完成注册后再配置远程访问。</p><h2>在飞牛 Docker 项目中部署</h2><ol><li>在飞牛应用中心安装 Docker。</li><li>进入 Docker 的项目管理，创建项目并选择从 Git 仓库导入 BOMCenter，或先在 NAS 终端克隆仓库。</li><li>确保项目目录中的 <code>docker/.env</code> 已创建并包含随机 <code>POSTGRES_PASSWORD</code>。</li><li>Compose 文件选择 <code>docker/docker-compose.hub.yml</code>，启动项目并等待 db 健康检查通过。</li><li>在局域网浏览器访问 <code>http://飞牛设备地址:18086</code>。</li></ol><p>若项目管理器不支持仓库子目录的 env 文件，可以把仓库根目录作为项目目录，并在环境变量/变量文件界面填入同名变量。Compose 文件自身明确引用卷、端口和服务配置。</p><h2>常用维护命令</h2><pre><code># 查看容器状态
+docker compose --env-file docker/.env -f docker/docker-compose.hub.yml ps
+
+# 查看最近日志
+docker compose --env-file docker/.env -f docker/docker-compose.hub.yml logs --tail 200 bomcenter db
+
+# 拉取当前配置对应的新镜像并重启
+docker compose --env-file docker/.env -f docker/docker-compose.hub.yml pull
+docker compose --env-file docker/.env -f docker/docker-compose.hub.yml up -d --wait</code></pre><p>升级前先备份数据库。不要用 <code>down -v</code> 做日常升级，它会删除命名卷。</p><footer class="foot"><a href="./">文档索引</a> · 下一篇：<a href="fnos.html">飞牛 fnOS 部署</a></footer></article></main></body></html>
