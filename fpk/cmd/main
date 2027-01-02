@@ -32,6 +32,11 @@ fi
 
 case "${1:-}" in
     start)
+        # 端口绑定失败会留下没有项目网络的容器，直接重启后无法解析 db。
+        app=$(compose ps -aq bomcenter) || fail '无法读取 BOMCenter 的 Docker 项目状态。'
+        if [ -n "$app" ] && [ "$(docker inspect -f '{{len .NetworkSettings.Networks}}' "$app")" = 0 ]; then
+            compose rm -sf bomcenter || fail '无法重建丢失网络的 BOMCenter 容器。'
+        fi
         compose up -d --wait --wait-timeout 90 ||
             fail 'BOMCenter 启动失败，请检查 Docker 权限、端口占用和数据库容器日志。'
         ready || fail 'BOMCenter 容器已启动，但页面或数据库尚不可用，请检查端口和服务日志。'

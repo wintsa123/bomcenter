@@ -33,6 +33,20 @@ cmd/main start
 cmd/main status
 cmd/main stop
 stopped
+# 端口冲突时不得误报运行中，释放端口后一次启动应恢复。
+python3 - <<'PYTEST'
+import os, socket, subprocess
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(('127.0.0.1', int(os.environ['TRIM_SERVICE_PORT'])))
+    sock.listen()
+    assert subprocess.run(['cmd/main', 'start']).returncode == 1
+    assert subprocess.run(['cmd/main', 'status']).returncode == 3
+PYTEST
+cmd/main start
+cmd/main status
+cmd/main stop
+stopped
 [[ -z $(compose ps --status running -q) ]]
 if curl --noproxy '*' -fs --max-time 2 "http://127.0.0.1:$TRIM_SERVICE_PORT/" >/dev/null; then
   echo '停止后入口仍可访问' >&2
