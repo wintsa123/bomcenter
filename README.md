@@ -246,14 +246,16 @@ BOM_POSTGRES_DIR=/vol1/docker/bomcenter/postgres
 - 数据库默认沿用原有命名卷。**更改数据库目录不会自动迁移数据**。旧实例请先备份，停机后迁移或还原，再切换目录。空目录会初始化新库。不要让两个实例同时写同一目录。
 
 ### 飞牛桌面入口与自动构建
-当前 FPK 使用独立包名 `bomcenter`。安装时由 fnOS 的 Docker 项目资源安装所需 Docker 环境、拉取 BOMCenter 与 PostgreSQL 镜像并启动 Compose。数据保存在 Docker 持久化卷，桌面入口连接本机 18086 端口。数据卷在容器重启和应用升级后继续使用。卸载后的卷保留行为需在目标 fnOS 版本上确认，重要数据建议定期备份。展示截图见 `screenshots/bomcenter-1920x1080.png`。 FPK 0.5.3 使用 Compose 默认数据库密码，安装阶段不执行需要访问应用目录的自定义脚本，避免 Docker 项目初始化时权限错误。
+飞牛安装包 **0.5.4** 使用 `bomcenter` Docker 项目和双架构镜像 `wintsa/bomcenter:0.5.0`、`pgvector/pgvector:pg16`。应用中心负责注册项目和准备镜像。包用户加入 `docker` 组以管理 Compose，该组在宿主机上具有高权限。安装前请确认来源可信、18086 端口空闲，没有同名的其他 Compose 项目。
 
+- 启动时对同一项目执行 `docker compose up -d --wait`，等待 PostgreSQL 和应用健康，再通过宿主机 18086 检查首页、健康接口及数据库读取。仅创建容器或服务退出时，状态查询返回 3。
+- 停止时执行 `docker compose stop`，保留数据库卷与应用数据卷。升级或卸载前请备份数据。卸载时卷的处理取决于 fnOS 版本。
+- 启动失败时检查应用中心的提示和 Docker 项目日志，确认数据库凭据与现有卷一致。请勿通过删除卷排障。
 
-FPK 只打开 NAS 本机的 HTTP 18086 端口，请先部署 Docker。入口仅管理员可见，卸载不会停止容器。签名时在仓库根目录运行以下命令，证书和私钥放在仓库外。
+签名证书和私钥放在仓库外。以下命令构建签名包，并在隔离的本地端口与临时卷上验证启动、恢复和停止。
 
 ```bash
-mkdir -p dist
-(cd dist && fnpack build -d ../fpk --cert ../../developer.crt --key ../../developer.key)
+bash scripts/build-fpk.sh --test
 ```
 
 推送到 `main` 或手动触发 GitHub Actions 时，分别在原生 AMD64 和 ARM64 运行器上构建应用镜像。两份镜像压缩包保留 14 天，可用 `docker load` 导入。为仓库配置具有推送权限的 Actions Secret `DOCKERHUB_TOKEN` 后，主分支构建成功会发布 `wintsa/bomcenter` 的版本标签和 `latest` 双架构清单。

@@ -1,3 +1,46 @@
 #!/bin/sh
-# Compose 生命周期由 fnOS 的 docker-project 资源管理。
-exit 0
+set -u
+
+fail() {
+    printf '%s\n' "$1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$1" >> "$TRIM_TEMP_LOGFILE"
+    fi
+    exit 1
+}
+
+compose() {
+    # 与 docker-project 资源使用同一个项目，避免 Compose 默认以 docker 目录命名。
+    docker compose -p "${TRIM_APPNAME:-bomcenter}" -f docker-compose.yaml "$@"
+}
+
+ready() {
+    services=$(compose ps --status running --services db bomcenter) || return 1
+    printf '%s\n' "$services" | grep -qx db || return 1
+    printf '%s\n' "$services" | grep -qx bomcenter || return 1
+    # 从宿主机验证端口映射、页面和数据库，避免只检查容器内进程。
+    url="http://127.0.0.1:${TRIM_SERVICE_PORT:-18086}"
+    curl --noproxy '*' -fs --max-time 2 "$url/api/health" | grep -q '"status":"ok"' &&
+    curl --noproxy '*' -fs --max-time 2 "$url/api/auth/setup" | grep -Eq '^(true|false)$' &&
+    curl --noproxy '*' -fs --max-time 2 "$url/" | grep -q 'id="root"'
+}
+
+if [ -z "${TRIM_APPDEST:-}" ] || ! cd "$TRIM_APPDEST/docker" || [ ! -f docker-compose.yaml ]; then
+    [ "${1:-}" = status ] && exit 3
+    fail '找不到 BOMCenter 的 Docker Compose 配置。'
+fi
+
+case "${1:-}" in
+    start)
+        compose up -d --wait --wait-timeout 90 ||
+            fail 'BOMCenter 启动失败，请检查 Docker 权限、端口占用和数据库容器日志。'
+        ready || fail 'BOMCenter 容器已启动，但页面或数据库尚不可用，请检查端口和服务日志。'
+        ;;
+    stop)
+        compose stop || fail 'BOMCenter 停止失败，请检查 Docker 项目状态。'
+        ;;
+    status)
+        ready || exit 3
+        ;;
+    *) exit 1 ;;
+esac

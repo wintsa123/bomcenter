@@ -1,0 +1,24 @@
+name: 验证飞牛 Compose 生命周期
+on:
+  push:
+    branches: [main]
+    paths:
+      - "fpk/**"
+      - "scripts/test-fpk.sh"
+      - ".github/workflows/fpk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: TEST_PORT=18086 bash scripts/test-fpk.sh
